@@ -37,7 +37,7 @@ TABLAS = {
               # columnas que usa la app (van ocultas al final)
               "ID", "Event ID", "Fecha registro", "Referencia", "Abono sin IVA", "IVA a declarar"],
     "Bitacora": ["ID", "Registrado", "Event ID", "Fecha servicio", "Cliente", "Evento", "Hora",
-                 "Coordinadora", "Hora programada"],
+                 "Coordinadora", "Hora programada", "Notas"],
     "Extras servicio": ["ID", "Registrado", "Event ID", "Fecha servicio", "Cliente", "Concepto", "Cantidad",
                         "Precio sin IVA", "Importe sin IVA", "Tipo", "Estado", "Registró", "Aprobó",
                         "Fecha aprobación"],
@@ -51,7 +51,15 @@ TABLAS = {
     "Ubicaciones": ["Dirección", "Lat", "Lon", "Fuente", "Registrado"],
     "Asignaciones": ["Fecha servicio", "Event ID", "Cliente", "Servicio", "Personal", "Coordinadora",
                      "Camioneta", "Chofer", "Registró", "Registrado", "Parada"],
+    # CleanTox Central
+    "Cobros externos": ["ID", "Registrado", "Event ID", "Fecha servicio", "Cliente", "Abono sin IVA",
+                        "Fuente", "Registró", "Notas"],
+    "Gastos": ["ID", "Registrado", "Fecha", "Registró", "Concepto", "Categoría", "Monto", "Método",
+               "Camioneta", "Ticket", "Estado", "Aprobó", "Fecha aprobación", "Notas"],
 }
+GASTO_PENDIENTE = "Por aprobar"
+GASTO_APROBADO = "Aprobado"
+GASTO_RECHAZADO = "Rechazado"
 REPORTADO = "Reportado por coordinadora"
 CONFIRMADO = "Confirmado"
 RECHAZADO = "Rechazado"

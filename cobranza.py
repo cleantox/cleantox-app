@@ -1,0 +1,139 @@
+"""
+Cuentas por cobrar de CleanTox Central (sin pantalla: la usa la app y se puede probar sola).
+
+Para cada cliente del mes:
+  Venta   = precio SIN IVA de sus servicios en el calendario + extras aprobados
+  Cobrado = lo que ya abonó (sin IVA): anticipo del calendario + pagos de la app + cobros externos
+  Saldo   = Venta − Cobrado
+
+- Las recolecciones de tapete no se cobran ese día (la venta va en la entrega).
+- Los eventos de "cobro pendiente" / "PAG" son visitas para cobrar algo anterior: no son venta nueva.
+- "Cobros externos" = dinero que entró fuera de la app (transferencia que llegó directo,
+  pagos cargados del FIN2026 de meses anteriores, correcciones de la oficina).
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections import OrderedDict
+
+import calculos
+
+TOLERANCIA = 50.0          # diferencias menores a $50 se consideran al corriente
+
+
+def _sin_acentos(t: str) -> str:
+    return unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode()
+
+
+def clave_cliente(nombre: str) -> str:
+    """Agrupa al mismo cliente aunque el título cambie ('POSTyENT Marisna mendoza' = 'Marisna mendoza')."""
+    t = _sin_acentos(nombre)
+    t = re.sub(r"^\s*[A-Z]{2,}(?:y[A-Z]{2,})+\s+", "", t)          # códigos pegados: LAVyREC, POSTyENT
+    t = re.sub(r"[^a-zA-Z ]", " ", t).lower()
+    ruido = {"de", "del", "la", "las", "los", "puntual", "int", "arq", "por", "instagram", "cliente"}
+    palabras = [w for w in t.split() if len(w) > 2 and w not in ruido]
+    return " ".join(palabras[:2])
+
+
+def es_cobranza(s) -> bool:
+    t = (s.titulo_original or "").lower()
+    return "PAG" in s.codigos or "cobro" in t or "insumos" in t or "revisi" in t
+
+
+def es_recoleccion(s) -> bool:
+    return s.tipo_servicio == "Recoger tapete"
+
+
+def venta_de(s, extras: list[dict]) -> float | None:
+    """Precio sin IVA que cuenta como venta de este evento (None = el calendario no trae precio)."""
+    if es_recoleccion(s) or es_cobranza(s):
+        return 0.0
+    extras_ok = sum(float(e.get("Importe sin IVA") or 0) for e in extras if e.get("Estado") == "Aprobado")
+    if s.base is None:
+        return round(extras_ok, 2) if extras_ok else None
+    return round(s.base + extras_ok, 2)
+
+
+def abonado_de(s, pagos: list[dict], externos: list[dict]) -> float:
+    total = 0.0
+    if s.anticipo:
+        total += calculos.abono(s.anticipo, s.anticipo_metodo or "Transferencia")
+    for p in pagos:
+        total += calculos.abono(float(p["Monto"]), p.get("Método", ""))
+    for x in externos:
+        total += _num(x.get("Abono sin IVA"))
+    return round(total, 2)
+
+
+def _num(v) -> float:
+    try:
+        return float(str(v).replace("$", "").replace(",", "").strip() or 0)
+    except ValueError:
+        return 0.0
+
+
+def estado(venta: float, cobrado: float, sin_precio: bool) -> str:
+    saldo = venta - cobrado
+    if sin_precio and cobrado == 0:
+        return "Sin precio en calendario"
+    if saldo > TOLERANCIA:
+        return "Debe"
+    if saldo < -TOLERANCIA:
+        # ¿la diferencia es justo el IVA? (cobraron precio con IVA en efectivo, o el pago se anotó mal)
+        if venta and abs(-saldo - venta * calculos.TASA) <= max(venta * 0.03, 30):
+            return "Diferencia de IVA"
+        return "Pagó de más"
+    return "Al corriente"
+
+
+def por_cliente(servicios: list, pagos: list[dict], extras: list[dict], externos: list[dict]) -> list[dict]:
+    """servicios: objetos Servicio del periodo. pagos: hoja Pagos (se ignoran los rechazados)."""
+    pagos = [p for p in pagos if p.get("Estado") != "Rechazado"]
+    grupos: "OrderedDict[str, dict]" = OrderedDict()
+    for s in sorted(servicios, key=lambda s: s.inicio.isoformat() if s.inicio else ""):
+        k = clave_cliente(s.cliente or s.titulo_original)
+        g = grupos.setdefault(k, {"cliente": s.cliente, "telefono": "", "servicios": [], "venta": 0.0,
+                                  "cobrado": 0.0, "sin_precio": False, "event_ids": []})
+        if s.telefono and not g["telefono"]:
+            g["telefono"] = s.telefono
+        ext_s = [e for e in extras if e.get("Event ID") == s.event_id]
+        pag_s = [p for p in pagos if p.get("Event ID") == s.event_id]
+        xt_s = [x for x in externos if x.get("Event ID") == s.event_id]
+        v = venta_de(s, ext_s)
+        if v is None:
+            g["sin_precio"] = True
+            v = 0.0
+        ab = abonado_de(s, pag_s, xt_s)
+        if s.liquidado_en_calendario and ab < v:
+            ab = v
+        g["venta"] += v
+        g["cobrado"] += ab
+        g["event_ids"].append(s.event_id)
+        g["servicios"].append({"event_id": s.event_id,
+                               "fecha": s.inicio.date().isoformat() if s.inicio else "",
+                               "tipo": s.tipo_servicio, "venta": v, "cobrado": ab,
+                               "nota": "recolección (se cobra al entregar)" if es_recoleccion(s)
+                               else "visita de cobro" if es_cobranza(s) else ""})
+    out = []
+    for g in grupos.values():
+        g["venta"] = round(g["venta"], 2)
+        g["cobrado"] = round(g["cobrado"], 2)
+        g["saldo"] = round(g["venta"] - g["cobrado"], 2)
+        g["estado"] = estado(g["venta"], g["cobrado"], g["sin_precio"])
+        out.append(g)
+    orden = {"Debe": 0, "Sin precio en calendario": 1, "Pagó de más": 2, "Diferencia de IVA": 3, "Al corriente": 4}
+    out.sort(key=lambda g: (orden[g["estado"]], -abs(g["saldo"])))
+    return out
+
+
+def resumen(clientes: list[dict]) -> dict:
+    return {
+        "venta": round(sum(c["venta"] for c in clientes), 2),
+        "cobrado": round(sum(c["cobrado"] for c in clientes), 2),
+        "por_cobrar": round(sum(c["saldo"] for c in clientes if c["estado"] == "Debe"), 2),
+        "clientes_deben": sum(1 for c in clientes if c["estado"] == "Debe"),
+        "de_mas": round(-sum(c["saldo"] for c in clientes if c["estado"] == "Pagó de más"), 2),
+        "sin_precio": sum(1 for c in clientes if c["estado"] == "Sin precio en calendario"),
+    }

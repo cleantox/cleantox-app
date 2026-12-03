@@ -46,3 +46,15 @@ def crear_link_comprobante(app_url: str, secreto: str, event_id: str) -> str:
 
 def verificar_comprobante(secreto: str, event_id: str, firma: str) -> bool:
     return bool(event_id and firma) and hmac.compare_digest(_firma(secreto, "comprobante", event_id), firma)
+
+
+# ---------------- link personal para registrar gastos (choferes / personal). No vence:
+# deja de servir en cuanto la persona se marca como inactiva en la pestaña Personal.
+
+def crear_link_gastos(app_url: str, secreto: str, persona: str) -> str:
+    q = urlencode({"g": persona, "k": _firma(secreto, "gastos", persona)})
+    return f"{app_url.rstrip('/')}/?{q}"
+
+
+def verificar_gastos(secreto: str, persona: str, firma: str) -> bool:
+    return bool(persona and firma) and hmac.compare_digest(_firma(secreto, "gastos", persona), firma)
