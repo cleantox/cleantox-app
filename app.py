@@ -56,6 +56,7 @@ SHEET_ID = cfg("SHEET_ID")
 SERVICIOS_SHEET_ID = cfg("SERVICIOS_SHEET_ID", "")
 FOTOS_FOLDER_ID = cfg("FOTOS_FOLDER_ID", "")
 CIERRES_FOLDER_ID = cfg("CIERRES_FOLDER_ID", "")
+GASTOS_SHEET_ID = cfg("GASTOS_SHEET_ID", "1Dq-oa5CzEugZezQGTjDAEyo6GDLqX2LNsCFuEddiiDE")    # "Gastos 2026" (caja)
 NOMINA_SHEET_ID = cfg("NOMINA_SHEET_ID", "1X-i5kpwc4cMOdHrLRLlCyL3Zq3EDeAAQRcE7XOu8LhM")   # "Nomina 2026"
 # Cuentas que ya no reciben avisos ni aprueban (p. ej. personal de baja o ausente). Se quitan aunque sigan en los secrets.
 INACTIVOS = {a.lower().strip() for a in cfg("CORREOS_INACTIVOS", ["rrhh@cleantox.mx"])}
@@ -81,8 +82,13 @@ OPERACIONES = _lista("OPERACIONES", [])
 # rrhh@ (Evelyn o quien entre en su lugar): no recibe avisos, pero sí entra a la app con pantallas limitadas
 RRHH = [a.lower().strip() for a in cfg("RRHH", ["rrhh@cleantox.mx"])]
 LIMITE_GASTO = float(cfg("LIMITE_GASTO_SIN_DUENA", 600))     # gastos mayores los aprueba una dueña
-CATEGORIAS_GASTO = ["Gasolina", "Casetas", "Estacionamiento", "Insumos de limpieza", "Refacciones / taller",
-                    "Comida del personal", "Papelería / oficina", "Mensajería", "Otros"]
+# Categorías de gasto = las mismas de FIN2026 (pestaña Datos, columna B, la lista de "Campo" en -MES).
+# Se leen de ahí; si FIN2026 no responde, se usa esta copia.
+FIN_SHEET_ID = cfg("FIN_SHEET_ID", "1h9zFaFOba3sh4v2UHvTXALBRuTnJcrFXJAVCEEYlOYo")
+CATEGORIAS_GASTO = ["Adquisición de equipo", "Carga social", "Contador", "Extraordinarios", "Facturas",
+                    "Gastos de oficina", "Gestiones vehículares", "Insumos", "Lavado de tapetes", "Mano de Obra",
+                    "Mantenimiento de equipo", "Mkt Digital", "Nómina administrativos", "Nómina directiva",
+                    "Reparación camionetas", "Transporte", "Viáticos"]
 
 LINK_SECRET = cfg("LINK_SECRET")
 RESENAS_URL = cfg("RESENAS_URL", "https://g.page/r/CRP6kdFQDYbWEBM/review")
@@ -1653,20 +1659,57 @@ def vista_cobranza(usuario: str) -> None:
 
 # =================================================================== CleanTox Central: gastos
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def categorias_gasto() -> list[str]:
+    try:
+        filas = google().valores(FIN_SHEET_ID, "Datos!B4:B40")
+        lista = [f[0].strip() for f in filas if f and str(f[0]).strip()]
+        return lista or CATEGORIAS_GASTO
+    except Exception:
+        return CATEGORIAS_GASTO
+
+
+def subir_ticket(foto, fecha: date, quien: str, concepto: str) -> str:
+    gg = google()
+    datos, ext, mime = reducir_foto(foto)
+    carpeta = gg.carpeta(fecha.strftime("%Y-%m"), gg.carpeta("TICKETS GASTOS"))
+    fid = gg.subir(carpeta, f"{fecha.isoformat()} {quien} {concepto[:30]}.{ext}", datos, mime)
+    return f"https://drive.google.com/file/d/{fid}/view"
+
+
+def agregar_ticket_despues(x: dict, clave: str) -> None:
+    """Para gastos guardados sin foto: subir el ticket después. Al subirlo pasa a 'Por aprobar'."""
+    foto = st.file_uploader("📎 Subir foto del ticket", type=["jpg", "jpeg", "png", "heic", "webp"],
+                            key=f"tk_{clave}_{x['ID']}")
+    if foto is not None and st.button("Guardar ticket", key=f"tkb_{clave}_{x['ID']}", type="primary"):
+        try:
+            f = date.fromisoformat(str(x.get("Fecha"))[:10])
+        except ValueError:
+            f = hoy()
+        link = subir_ticket(foto, f, x.get("Registró", ""), x.get("Concepto", ""))
+        google().actualizar(SHEET_ID, "Gastos", x["_fila"], {"Ticket": link, "Estado": g.GASTO_PENDIENTE})
+        monto = g.numero(x.get("Monto"))
+        if monto > LIMITE_GASTO:
+            try:
+                google().enviar_correo(DUENAS, f"🧾 Gasto de {pesos(monto)} por aprobar – {x.get('Registró', '')}",
+                                       f"{x.get('Registró', '')} subió el ticket de {x.get('Concepto', '')} "
+                                       f"por {pesos(monto)}.\nTicket: {link}\nApruébalo en la app → Gastos.")
+            except Exception:
+                pass
+        refrescar()
+        st.session_state["aviso_gasto"] = "Ticket guardado ✅"
+        st.rerun()
+
+
 def guardar_gasto(quien: str, fecha: date, concepto: str, categoria: str, monto: float, metodo: str,
                   camioneta: str, foto, notas: str = "") -> None:
     gg = google()
-    ticket = ""
-    if foto is not None:
-        datos, ext, mime = reducir_foto(foto)
-        carpeta = gg.carpeta(fecha.strftime("%Y-%m"), gg.carpeta("TICKETS GASTOS"))
-        fid = gg.subir(carpeta, f"{fecha.isoformat()} {quien} {concepto[:30]}.{ext}", datos, mime)
-        ticket = f"https://drive.google.com/file/d/{fid}/view"
+    ticket = subir_ticket(foto, fecha, quien, concepto) if foto is not None else ""
     gg.agregar(SHEET_ID, "Gastos", {
         "Fecha": fecha.isoformat(), "Registró": quien, "Concepto": concepto, "Categoría": categoria,
         "Monto": round(monto, 2), "Método": metodo, "Camioneta": camioneta, "Ticket": ticket,
-        "Estado": g.GASTO_PENDIENTE, "Notas": notas})
-    if monto > LIMITE_GASTO:
+        "Estado": g.GASTO_PENDIENTE if ticket else g.GASTO_SIN_TICKET, "Notas": notas})
+    if monto > LIMITE_GASTO and ticket:
         try:
             gg.enviar_correo(DUENAS, f"🧾 Gasto de {pesos(monto)} por aprobar – {quien}",
                              f"{quien} registró {concepto} ({categoria}) por {pesos(monto)} el {fecha:%d/%m/%Y}.\n"
@@ -1683,19 +1726,48 @@ def formulario_gasto(quien: str, clave: str) -> None:
         monto = c2.number_input("Monto ($)", min_value=0.0, step=10.0)
         concepto = st.text_input("¿Qué se compró o pagó?", placeholder="Ej. gasolina Hyundai 1, caseta México-Toluca")
         c3, c4 = st.columns(2)
-        categoria = c3.selectbox("Categoría", CATEGORIAS_GASTO)
+        categoria = c3.selectbox("Categoría", categorias_gasto())
         metodo = c4.selectbox("Cómo se pagó", ["Efectivo", "Tarjeta de la empresa", "Transferencia"])
         camioneta = st.selectbox("Camioneta (si aplica)", ["—"] + CAMIONETAS)
-        foto = st.file_uploader("Foto del ticket", type=["jpg", "jpeg", "png", "heic", "webp"])
+        foto = st.file_uploader("Foto del ticket (si no la tienes ahorita, la subes después)", type=["jpg", "jpeg", "png", "heic", "webp"])
         if st.form_submit_button("Guardar gasto", type="primary", width="stretch"):
             if monto <= 0 or len(concepto.strip()) < 3:
                 st.error("Pon el monto y qué se compró.")
             else:
                 guardar_gasto(quien, fecha, concepto.strip(), categoria, monto, metodo,
                               "" if camioneta == "—" else camioneta, foto)
-                st.session_state["aviso_gasto"] = "Gasto guardado ✅" + (
-                    " · lo tiene que aprobar Linda o Rosy" if monto > LIMITE_GASTO else "")
+                st.session_state["aviso_gasto"] = ("Gasto guardado ✅" + (
+                    " · lo tiene que aprobar Linda o Rosy" if monto > LIMITE_GASTO else "")) if foto is not None \
+                    else "Gasto guardado ⚠️ sin ticket: súbelo abajo (📎) cuando lo tengas. Sin ticket no se aprueba."
                 st.rerun()
+
+
+def copiar_a_caja(x: dict) -> str:
+    """Al aprobar un gasto EN EFECTIVO, lo agrega como SALIDA en Gastos 2026 (pestaña del mes) con su
+    fórmula de SALDO. Los de tarjeta o transferencia no tocan la caja (salen del banco)."""
+    if "Copiado a Gastos 2026" in str(x.get("Notas", "")):
+        return "Ya estaba en Gastos 2026"
+    if x.get("Método") != "Efectivo":
+        return "No va a Gastos 2026 (no fue en efectivo)"
+    try:
+        f = date.fromisoformat(str(x.get("Fecha"))[:10])
+        gg = google()
+        mes = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE",
+               "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"][f.month - 1]
+        pestana = next((p for p in gg.pestanas(GASTOS_SHEET_ID) if p.strip().upper() == mes), None)
+        if not pestana:
+            return f"⚠️ No se copió a Gastos 2026: no existe la pestaña {mes}"
+        filas = gg.valores(GASTOS_SHEET_ID, f"'{pestana}'!A1:K1000")
+        ultima = max((i + 1 for i, r in enumerate(filas) if any(str(c).strip() for c in r[:5])), default=2)
+        n = ultima + 1
+        quien = x.get("Registró", "")
+        gg.escribir_fila(GASTOS_SHEET_ID, f"'{pestana}'!A{n}:K{n}", [
+            f"{f.day}/{f.month}/{f.year}", x.get("Concepto", ""), x.get("Categoría", ""), "SALIDA",
+            g.numero(x.get("Monto")), "Efectivo", "", "", "", f"=J{n - 1}-E{n}",
+            f"App CleanTox · {quien} · ticket: {x.get('Ticket', '')}"])
+        return f"Copiado a Gastos 2026 ({pestana.strip()}, fila {n})"
+    except Exception as e:                              # nunca bloquear la aprobación
+        return f"⚠️ No se copió a Gastos 2026 ({type(e).__name__})"
 
 
 def puede_aprobar_gasto(usuario: str, gasto: dict) -> bool:
@@ -1732,14 +1804,26 @@ def vista_gastos(usuario: str) -> None:
                     if b.button("Rechazar", key=f"gr_{x['ID']}", width="stretch"):
                         cambio = g.GASTO_RECHAZADO
                     if cambio:
+                        nota = x.get("Notas", "")
+                        if cambio == g.GASTO_APROBADO:
+                            nota = (nota + " · " if nota else "") + copiar_a_caja(x)
                         google().actualizar(SHEET_ID, "Gastos", x["_fila"], {
-                            "Estado": cambio, "Aprobó": usuario,
+                            "Estado": cambio, "Aprobó": usuario, "Notas": nota,
                             "Fecha aprobación": datetime.now(TZ).strftime("%Y-%m-%d %H:%M")})
                         refrescar(); st.rerun()
                 elif g.numero(x.get("Monto")) > LIMITE_GASTO:
                     st.caption(f"Más de {pesos(LIMITE_GASTO)}: lo aprueba Linda o Rosy.")
                 else:
                     st.caption("Lo registraste tú: lo aprueba otra persona.")
+
+    sin_tk = [x for x in gastos if x.get("Estado") == g.GASTO_SIN_TICKET]
+    if sin_tk:
+        st.markdown(f"**Faltan tickets ({len(sin_tk)})**")
+        for x in sin_tk:
+            with st.container(border=True):
+                st.markdown(md(f"**{pesos(g.numero(x.get('Monto')))}** · {x.get('Concepto')} · {x.get('Registró')} "
+                               f"· {x.get('Fecha')}"))
+                agregar_ticket_despues(x, "of")
 
     with st.expander("➕ Registrar un gasto", expanded=not pend):
         formulario_gasto(usuario, "oficina")
@@ -1750,7 +1834,7 @@ def vista_gastos(usuario: str) -> None:
         st.markdown(f"**Este mes:** {pesos(sum(g.numero(x.get('Monto')) for x in del_mes))}")
         por_cat: dict[str, float] = {}
         for x in del_mes:
-            por_cat[x.get("Categoría") or "Otros"] = por_cat.get(x.get("Categoría") or "Otros", 0) + g.numero(x.get("Monto"))
+            por_cat[x.get("Categoría") or "Sin categoría"] = por_cat.get(x.get("Categoría") or "Sin categoría", 0) + g.numero(x.get("Monto"))
         st.dataframe(pd.DataFrame(sorted(por_cat.items(), key=lambda t: -t[1]), columns=["Categoría", "Monto"]),
                      hide_index=True, width="stretch",
                      column_config={"Monto": st.column_config.NumberColumn(format="$%.2f")})
@@ -1787,10 +1871,13 @@ def vista_gastos_personal(qp) -> None:
     mios = [x for x in tabla("Gastos") if x.get("Registró") == persona][-10:]
     if mios:
         st.markdown("**Últimos que registraste**")
-        icono = {g.GASTO_APROBADO: "✅", g.GASTO_RECHAZADO: "✖"}
+        icono = {g.GASTO_APROBADO: "✅", g.GASTO_RECHAZADO: "✖", g.GASTO_SIN_TICKET: "📎"}
         for x in reversed(mios):
             st.markdown(md(f"{icono.get(x.get('Estado'), '⏳')} {x.get('Fecha')} · {pesos(g.numero(x.get('Monto')))}"
-                           f" · {x.get('Concepto')}"))
+                           f" · {x.get('Concepto')}" + (" · **falta ticket**" if x.get("Estado") == g.GASTO_SIN_TICKET
+                                                        else "")))
+            if x.get("Estado") == g.GASTO_SIN_TICKET:
+                agregar_ticket_despues(x, "per")
 
 
 def actualizar_reporte() -> None:

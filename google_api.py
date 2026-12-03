@@ -58,6 +58,7 @@ TABLAS = {
                "Camioneta", "Ticket", "Estado", "Aprobó", "Fecha aprobación", "Notas"],
 }
 GASTO_PENDIENTE = "Por aprobar"
+GASTO_SIN_TICKET = "Falta ticket"
 GASTO_APROBADO = "Aprobado"
 GASTO_RECHAZADO = "Rechazado"
 REPORTADO = "Reportado por coordinadora"
@@ -202,6 +203,12 @@ class Google:
         self.sheets.spreadsheets().values().update(
             spreadsheetId=sheet_id, range=f"'{tabla}'!A1", valueInputOption="USER_ENTERED",
             body={"values": filas}).execute()
+
+    def escribir_fila(self, sheet_id: str, rango: str, fila: list) -> None:
+        """Escribe una fila (acepta fórmulas) en un rango exacto, p. ej. "'DICIEMBRE'!A12:K12"."""
+        self.sheets.spreadsheets().values().update(
+            spreadsheetId=sheet_id, range=rango, valueInputOption="USER_ENTERED",
+            body={"values": [fila]}).execute()
 
     # -------------------------------------------------------------- pagos (atajos)
 
