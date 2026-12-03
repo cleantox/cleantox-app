@@ -75,6 +75,8 @@ def _lista(nombre: str, defecto: list[str]) -> list[str]:
 DUENAS = _lista("DUENAS", ["contacto@cleantox.mx"])
 ADMINISTRACION = _lista("ADMINISTRACION", ["administracion@cleantox.mx"])
 OPERACIONES = _lista("OPERACIONES", [])
+# rrhh@ (Evelyn o quien entre en su lugar): no recibe avisos, pero sí entra a la app con pantallas limitadas
+RRHH = [a.lower().strip() for a in cfg("RRHH", ["rrhh@cleantox.mx"])]
 LIMITE_GASTO = float(cfg("LIMITE_GASTO_SIN_DUENA", 600))     # gastos mayores los aprueba una dueña
 CATEGORIAS_GASTO = ["Gasolina", "Casetas", "Estacionamiento", "Insumos de limpieza", "Refacciones / taller",
                     "Comida del personal", "Papelería / oficina", "Mensajería", "Otros"]
@@ -843,6 +845,8 @@ def ROL_EXPLICITO(usuario: str) -> str:
         return "administración"
     if usuario in OPERACIONES:
         return "operaciones"
+    if usuario in RRHH:
+        return "rrhh"
     return ""
 
 
@@ -865,6 +869,9 @@ PANTALLAS = {
     "administración": {"📅 Agenda": None, "🚐 Plan de mañana": "plan", "💰 Cobranza": "cobranza",
                        "🧾 Gastos": "gastos", "📞 Recompra": "recompra"},
     "operaciones": {"📅 Agenda": None, "🚐 Plan de mañana": "plan", "🧾 Gastos": "gastos"},
+    # rrhh: registra gastos pero no aprueba; ve cobranza y recompra; no ve la hoja Central
+    "rrhh": {"📅 Agenda": None, "🚐 Plan de mañana": "plan", "💰 Cobranza": "cobranza",
+             "🧾 Gastos": "gastos", "📞 Recompra": "recompra"},
 }
 
 
@@ -1671,7 +1678,7 @@ def vista_gastos(usuario: str) -> None:
         st.success(aviso)
     gastos = tabla("Gastos")
     pend = [x for x in gastos if x.get("Estado") == g.GASTO_PENDIENTE]
-    if pend and rol(usuario) != "operaciones":
+    if pend and rol(usuario) in ("dueña", "administración"):
         st.markdown(f"**Por aprobar ({len(pend)})**")
         for x in pend:
             with st.container(border=True):
@@ -1732,8 +1739,8 @@ def vista_gastos(usuario: str) -> None:
 
 def vista_gastos_personal(qp) -> None:
     st.image("logo.png", width=170)
-    persona = qp.get("g", "")
-    if not enlaces.verificar_gastos(LINK_SECRET, persona, qp.get("k", "")) or persona not in personal():
+    persona = enlaces.persona_de_codigo(LINK_SECRET, qp.get("g", ""), personal())
+    if not persona:
         st.error("Este link no es válido. Pide uno nuevo a la oficina.")
         st.stop()
     st.title("Mis gastos")

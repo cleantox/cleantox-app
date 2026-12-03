@@ -50,11 +50,19 @@ def verificar_comprobante(secreto: str, event_id: str, firma: str) -> bool:
 
 # ---------------- link personal para registrar gastos (choferes / personal). No vence:
 # deja de servir en cuanto la persona se marca como inactiva en la pestaña Personal.
+# El link solo lleva un código (sin el nombre) para que WhatsApp no lo corte por acentos o espacios.
+
+def codigo_gastos(secreto: str, persona: str) -> str:
+    return _firma(secreto, "gastos", persona.strip())[:16].replace("-", "x").replace("_", "y")
+
 
 def crear_link_gastos(app_url: str, secreto: str, persona: str) -> str:
-    q = urlencode({"g": persona, "k": _firma(secreto, "gastos", persona)})
-    return f"{app_url.rstrip('/')}/?{q}"
+    return f"{app_url.rstrip('/')}/?g={codigo_gastos(secreto, persona)}"
 
 
-def verificar_gastos(secreto: str, persona: str, firma: str) -> bool:
-    return bool(persona and firma) and hmac.compare_digest(_firma(secreto, "gastos", persona), firma)
+def persona_de_codigo(secreto: str, codigo: str, personas: list[str]) -> str | None:
+    codigo = (codigo or "").strip()
+    for p in personas:
+        if codigo and hmac.compare_digest(codigo_gastos(secreto, p), codigo):
+            return p
+    return None
