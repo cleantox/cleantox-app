@@ -3,6 +3,9 @@ Tareas automáticas (las corre GitHub Actions, sin que nadie abra la app):
 
     python tareas.py retrasos   -> cada 15 min: avisa si una coordinadora no ha marcado llegada
     python tareas.py reporte    -> lunes 8:00: llena la pestaña "Reporte semanal"
+    python tareas.py nomina     -> copia "Nomina 2026" a la pestaña Nómina de Central (también cada hora)
+    python tareas.py conciliar  -> confirma pagos por transferencia contra los depósitos de BanBajío
+                                   (también corre en cada vuelta de "retrasos")
 
 Lee la configuración del secreto STREAMLIT_SECRETS (el mismo texto que está en Streamlit).
 """
@@ -15,10 +18,13 @@ import tomllib
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import conciliacion
 import google_api as g
 import negocio
+import nomina
 
 TZ = ZoneInfo("America/Mexico_City")
+NOMINA_ID = "1X-i5kpwc4cMOdHrLRLlCyL3Zq3EDeAAQRcE7XOu8LhM"   # archivo "Nomina 2026"
 
 
 def config() -> dict:
@@ -40,7 +46,8 @@ def main(modo: str) -> None:
         servicios = negocio.servicios_entre(gg, cal, hoy, hoy + timedelta(days=1))
         bitacora = gg.leer_tabla(sheet, "Bitacora")
         enviadas = {(a.get("Event ID"), a.get("Tipo")) for a in gg.leer_tabla(sheet, "Alertas enviadas")}
-        para = list(c.get("ALERTAS_RETRASO", ["operaciones@cleantox.mx", "rrhh@cleantox.mx"]))
+        para = [x for x in c.get("ALERTAS_RETRASO", ["contacto@cleantox.mx"]) if x.lower() != "rrhh@cleantox.mx"] \
+            or ["contacto@cleantox.mx"]
         for s in negocio.retrasados(servicios, bitacora, ahora):
             if (s.event_id, "retraso") in enviadas:
                 continue
@@ -51,6 +58,21 @@ def main(modo: str) -> None:
             gg.agregar(sheet, "Alertas enviadas", {"Event ID": s.event_id, "Tipo": "retraso",
                                                    "Fecha": ahora.strftime("%Y-%m-%d %H:%M")})
             print("Alerta de retraso enviada")
+        try:
+            print("Pagos conciliados con BanBajío:", conciliacion.conciliar(gg, sheet))
+        except Exception as e:                       # la conciliación nunca debe tumbar las alertas
+            print("Conciliación falló:", type(e).__name__)
+        if ahora.minute < 15:                        # una vez por hora
+            try:
+                print("Renglones de nómina:", nomina.actualizar(gg, c.get("NOMINA_SHEET_ID", NOMINA_ID), sheet))
+            except Exception as e:
+                print("Nómina falló:", type(e).__name__)
+
+    elif modo == "nomina":
+        print("Renglones de nómina:", nomina.actualizar(gg, c.get("NOMINA_SHEET_ID", NOMINA_ID), sheet))
+
+    elif modo == "conciliar":
+        print("Pagos conciliados con BanBajío:", conciliacion.conciliar(gg, sheet))
 
     elif modo == "reporte":
         lunes = ahora.date() - timedelta(days=ahora.weekday() + 7)
@@ -69,7 +91,7 @@ def main(modo: str) -> None:
         gg.escribir_pestana(sheet, "Reporte semanal", filas)
         print("Reporte semanal actualizado")
     else:
-        raise SystemExit("Uso: python tareas.py retrasos|reporte")
+        raise SystemExit("Uso: python tareas.py retrasos|reporte|conciliar|nomina")
 
 
 if __name__ == "__main__":

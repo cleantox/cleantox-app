@@ -21,6 +21,8 @@ import streamlit as st
 
 import calculos
 import cobranza
+import conciliacion
+import nomina
 import enlaces
 import google_api as g
 import negocio
@@ -54,6 +56,7 @@ SHEET_ID = cfg("SHEET_ID")
 SERVICIOS_SHEET_ID = cfg("SERVICIOS_SHEET_ID", "")
 FOTOS_FOLDER_ID = cfg("FOTOS_FOLDER_ID", "")
 CIERRES_FOLDER_ID = cfg("CIERRES_FOLDER_ID", "")
+NOMINA_SHEET_ID = cfg("NOMINA_SHEET_ID", "1X-i5kpwc4cMOdHrLRLlCyL3Zq3EDeAAQRcE7XOu8LhM")   # "Nomina 2026"
 # Cuentas que ya no reciben avisos ni aprueban (p. ej. personal de baja o ausente). Se quitan aunque sigan en los secrets.
 INACTIVOS = {a.lower().strip() for a in cfg("CORREOS_INACTIVOS", ["rrhh@cleantox.mx"])}
 
@@ -946,6 +949,10 @@ def vista_oficina() -> None:
         if es_duena(usuario):
             st.link_button("Abrir hoja CleanTox Central", f"https://docs.google.com/spreadsheets/d/{SHEET_ID}",
                            width="stretch")
+            if st.button("💼 Actualizar nómina en Central", width="stretch"):
+                with st.spinner("Leyendo Nomina 2026…"):
+                    n = nomina.actualizar(google(), NOMINA_SHEET_ID, SHEET_ID)
+                st.success(f"Listo: {n} renglones en la pestaña 'Nómina'.")
             if st.button("📊 Actualizar reporte semanal", width="stretch"):
                 with st.spinner("Armando reporte…"):
                     actualizar_reporte()
@@ -1359,6 +1366,34 @@ def avisos_oficina(usuario: str, tardes: set, servicios: list) -> None:
                                f"_{b.get('Notas') or 'sin motivo'}_"))
                 if st.button("Abrir ficha", key=f"sp_{b.get('ID')}"):
                     ir(ver=b.get("Event ID"))
+
+    if rol(usuario) in ("dueña", "administración", "rrhh"):
+        no_llegan = conciliacion.sin_llegar(tabla("Pagos"), datetime.now(TZ))
+        movs = tabla(conciliacion.HOJA_MOV) if no_llegan else []
+        quiza = conciliacion.posibles(no_llegan, movs) if no_llegan else {}
+        if no_llegan:
+            with st.expander(f"🏦 Transferencias que no han llegado al banco ({len(no_llegan)}) · "
+                             f"{pesos(g.sumar(no_llegan))}", expanded=True):
+                st.caption("La coordinadora las reportó hace más de 48 h y no aparece el depósito en BanBajío. "
+                           "Pide el comprobante al cliente y revisa que la cuenta destino sea la de CleanTox.")
+                for p in no_llegan:
+                    st.markdown(md(f":red[**{pesos(p['Monto'])}**] {p.get('Cliente', '')} · servicio "
+                                   f"{p.get('Fecha servicio', '')} · reportó {p.get('Registró', '')} "
+                                   f"el {str(p.get('Registrado', ''))[:10]}"))
+                    for m in quiza.get(p.get("ID"), []):
+                        st.caption(md(f"¿Será este depósito? {m.get('Fecha')} · {m.get('Importe')} de "
+                                      f"{m.get(conciliacion.COL_CONTRA, '')} · {m.get('Concepto', '')}. "
+                                      f"Si sí, confírmalo en 'Pagos por confirmar'."))
+                    if st.button("Abrir ficha", key=f"nl_{p.get('ID')}"):
+                        ir(ver=p.get("Event ID"))
+                if st.button("🔄 Revisar banco ahora", key="conciliar_ya"):
+                    n = conciliacion.conciliar(google(), SHEET_ID)
+                    refrescar()
+                    st.session_state["aviso_conc"] = f"{n} pago(s) confirmados con BanBajío."
+                    st.rerun()
+    aviso_c = st.session_state.pop("aviso_conc", None)
+    if aviso_c:
+        st.success(aviso_c)
 
     sin_llegada = [s for s in servicios if s.event_id in tardes]
     if sin_llegada:
