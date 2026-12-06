@@ -971,6 +971,17 @@ def estado_chip(s, ec: dict, retraso: bool, sabado: bool) -> tuple[str, str]:
     return "pend", "Falta " + pesos0(ec["pendiente"])
 
 
+def _cambiar_pantalla(pantallas: dict, clave: str, vista_actual) -> None:
+    """Se ejecuta en el mismo toque (antes de redibujar), así el cambio de pantalla no se pierde."""
+    elegida = st.session_state.get(clave)
+    destino = pantallas.get(elegida) if elegida else vista_actual
+    if destino:
+        st.query_params["vista"] = destino
+    else:
+        st.query_params.pop("vista", None)
+    st.query_params.pop("ver", None)
+
+
 def vista_oficina() -> None:
     usuario = usuario_oficina()
     qp = st.query_params
@@ -1003,9 +1014,10 @@ def vista_oficina() -> None:
         if not MODO_LOCAL and st.button("Cerrar sesión", width="stretch"):
             st.logout()
 
+    nuevas = 0
     if mi_rol != "operaciones":
         nuevas = contar_novedades(usuario)
-        pantallas = {**pantallas, (f"🔔 {nuevas}" if nuevas else "🔔"): "novedades"}
+        pantallas = {**pantallas, "🔔": "novedades"}     # etiqueta fija: si cambia, el menú pierde el toque
 
     vista = qp.get("vista")
     if vista not in pantallas.values():          # pantalla que su rol no ve -> agenda
@@ -1014,10 +1026,12 @@ def vista_oficina() -> None:
     # Navegación visible arriba (en el celular el menú lateral casi no se ve)
     if not qp.get("ver"):
         actual = next((k for k, v in pantallas.items() if v == vista), "📅 Agenda")
-        elegida = st.segmented_control("Pantalla", list(pantallas), default=actual, key=f"nav_{actual}",
-                                       label_visibility="collapsed", width="stretch")
-        if elegida and elegida != actual:
-            ir(vista=pantallas[elegida], ver=None)
+        st.segmented_control("Pantalla", list(pantallas), default=actual, key=f"nav_{vista or 'agenda'}",
+                             label_visibility="collapsed", width="stretch",
+                             on_change=_cambiar_pantalla, args=(pantallas, f"nav_{vista or 'agenda'}", vista))
+        if nuevas and vista != "novedades":
+            if st.button(f"🔔 Tienes {nuevas} novedad{'es' if nuevas != 1 else ''} sin ver", type="tertiary"):
+                ir(vista="novedades", ver=None)
 
     if qp.get("ver"):
         ficha(qp["ver"], usuario)
@@ -1946,8 +1960,11 @@ def vista_resumen(usuario: str) -> None:
         d = (d - timedelta(days=1)).replace(day=1)
     mes = st.selectbox("Mes", meses, format_func=lambda m: f"{MESES_LARGO[m.month - 1].title()} {m.year}",
                        label_visibility="collapsed")
-    servicios = [parsear_evento(ev, "Servicios CleanTox") for ev in eventos_mes(mes.year, mes.month)
-                 if es_servicio(ev)]
+    with st.spinner("Sumando venta, gastos y nómina del mes…"):
+        servicios = [parsear_evento(ev, "Servicios CleanTox") for ev in eventos_mes(mes.year, mes.month)
+                     if es_servicio(ev)]
+        caja_del_mes(mes.year, mes.month)
+        nomina_del_mes(mes.year, mes.month)
     servicios = [s for s in servicios if fecha_servicio(s).weekday() != 5]      # sábado = por reagendar
     hechos = [s for s in servicios if fecha_servicio(s) <= hoy()]
     cli = cobranza.por_cliente(hechos, tabla("Pagos"), tabla("Extras servicio"), tabla("Cobros externos"))
