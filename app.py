@@ -23,6 +23,8 @@ import calculos
 import cobranza
 import conciliacion
 import nomina
+import novedades
+import dotacion
 import enlaces
 import google_api as g
 import negocio
@@ -35,7 +37,9 @@ TZ = ZoneInfo("America/Mexico_City")
 st.set_page_config(page_title="CleanTox · Servicios", page_icon="icono.png", layout="wide")
 st.markdown(
     "<style>[data-testid='stToolbar'],[data-testid='stDecoration'],.stAppDeployButton,"
-    "[data-testid='stMainMenu']{display:none!important}</style>",
+    "[data-testid='stMainMenu']{display:none!important}"
+    "[data-testid='stHeader']{height:0;background:transparent}"
+    ".block-container,[data-testid='stMainBlockContainer']{padding-top:1rem!important}</style>",
     unsafe_allow_html=True,
 )
 
@@ -108,6 +112,10 @@ if faltan:
 
 def pesos(x: float | None) -> str:
     return "—" if x is None else f"${x:,.2f}"
+
+
+def pesos0(x: float | None) -> str:
+    return "—" if x is None else f"${x:,.0f}"
 
 
 def pm(x: float | None) -> str:
@@ -255,6 +263,13 @@ def fecha_servicio(s) -> date:
 def cuenta(s) -> dict:
     return calculos.estado_cuenta(s, g.pagos_de_evento(tabla("Pagos"), s.event_id),
                                   g.de_evento(tabla("Extras servicio"), s.event_id))
+
+
+EV_PAGO_DIRECTO = "Pago directo a oficina"
+
+
+def pago_directo(s) -> bool:
+    return any(b.get("Event ID") == s.event_id and b.get("Evento") == EV_PAGO_DIRECTO for b in tabla("Bitacora"))
 
 
 def anticipo_para_pago(s) -> float:
@@ -502,8 +517,13 @@ def vista_coordinadora(qp) -> None:
         icono = {g.CONFIRMADO: "✅", g.RECHAZADO: "✖"}.get(p.get("Estado"), "⏳")
         st.caption(md(f"{icono} Ya registrado: {pesos(g.numero(p.get('Monto')))} · {p.get('Método')} · "
                       f"{p.get('Estado')} · folio {p.get('ID')}"))
+    directo = pago_directo(s)
+    if directo and not ec["liquidado"]:
+        st.info("💬 Marcado: el cliente paga directo a la oficina. La oficina lo confirma con el banco; "
+                "no tienes que cobrar.")
     if ec["pendiente"] is None:
-        st.warning("La oficina no registró el monto de este servicio. Confirma con ellos cuánto cobrar.")
+        st.warning("El calendario no trae el monto de este servicio. Pregúntale a Citlalin (ventas) cuánto cobrar "
+                   "o si el cliente ya pagó.")
     elif ec["nada_hoy"]:
         st.info(f"🚚 Hoy solo se recoge el tapete. No cobres nada: se cobra el día de la entrega "
                 f"({pesos(s.cobro_en_entrega)} + IVA).")
@@ -550,6 +570,19 @@ def vista_coordinadora(qp) -> None:
                 st.session_state["aviso"] = f"Pago de {pesos(monto)} registrado. Folio {pid}."
                 st.rerun()
 
+    if not ec["liquidado"] and not ec["nada_hoy"] and not directo:
+        with st.expander("💬 El cliente ya pagó o va a pagar directo a la oficina"):
+            st.caption("Úsalo si el cliente dice que transfirió o que le paga a la oficina. No necesitas saber "
+                       "el monto: la oficina lo confirma con el banco.")
+            if st.button("Sí, pagó / paga directo a la oficina", key="pago_directo", width="stretch"):
+                gg.agregar(SHEET_ID, "Bitacora", {
+                    "Event ID": s.event_id, "Fecha servicio": fecha_servicio(s).isoformat(), "Cliente": s.cliente,
+                    "Evento": EV_PAGO_DIRECTO, "Hora": ahora_iso(), "Coordinadora": quien,
+                    "Hora programada": hhmm(s.fin)})
+                refrescar()
+                st.session_state["aviso"] = "Listo: la oficina confirmará el pago con el banco."
+                st.rerun()
+
     # ---------------- cierre
     st.subheader("8 · Terminar y cierre con el cliente")
     cierre = cierre_de(s)
@@ -562,7 +595,7 @@ def vista_coordinadora(qp) -> None:
         return
     if not horas["salida"]:
         # Candado: no se termina un servicio con saldo por cobrar si no hay ningún pago registrado
-        falta_pago = not ya_pagos and not ec["nada_hoy"] and not ec["liquidado"]
+        falta_pago = not ya_pagos and not directo and not ec["nada_hoy"] and not ec["liquidado"]
         if not falta_pago:
             if st.button("🏁 Terminamos el servicio", width="stretch"):
                 gg.agregar(SHEET_ID, "Bitacora", {"Event ID": s.event_id, "Fecha servicio": fecha_servicio(s).isoformat(),
@@ -701,8 +734,10 @@ def formulario_cierre(s, quien: str, ec: dict) -> None:
                 datos = json.loads(b[0].get("Datos") or "{}")
             except ValueError:
                 datos = {}
+        asignados = [x.strip() for a in g.de_evento(tabla("Asignaciones"), s.event_id)
+                     for x in str(a.get("Personal", "")).split(",") if x.strip()]
         defaults = {"metros": s.metros, "banos": s.banos,
-                    "operadores": [quien] if quien in personal() else []}
+                    "operadores": asignados or ([quien] if quien in personal() else [])}
         for k in CAMPOS_CIERRE:
             v = datos.get(k, defaults.get(k))
             if k == "operadores":
@@ -872,7 +907,7 @@ def es_duena(usuario: str) -> bool:
 
 # Pantallas que ve cada rol (orden = orden en el menú)
 PANTALLAS = {
-    "dueña": {"📅 Agenda": None, "🚐 Plan de mañana": "plan", "💰 Cobranza": "cobranza",
+    "dueña": {"📅 Agenda": None, "📊 Resumen": "resumen", "🚐 Plan": "plan", "💰 Cobranza": "cobranza",
               "🧾 Gastos": "gastos", "📞 Recompra": "recompra"},
     # Sin encargado de operaciones (Ian ya no está), administración también arma el plan de mañana.
     "administración": {"📅 Agenda": None, "🚐 Plan de mañana": "plan", "💰 Cobranza": "cobranza",
@@ -924,14 +959,16 @@ def estado_chip(s, ec: dict, retraso: bool, sabado: bool) -> tuple[str, str]:
     if sabado:
         return "reag", "🔁 por reagendar"
     if retraso:
-        return "tarde", (pesos(ec["pendiente"]) if ec["pendiente"] else "sin llegada")
+        return "tarde", ("Sin llegada · " + pesos0(ec["pendiente"]) if ec["pendiente"] else "sin llegada")
     if ec["nada_hoy"]:
         return "ent", "🚚 en entrega"
     if ec["pendiente"] is None:
-        return "nada", "sin monto"
+        return ("dir", "💬 paga a oficina") if pago_directo(s) else ("nada", "sin monto · preguntar")
     if ec["liquidado"]:
         return "liq", "✅ liquidado"
-    return "pend", pesos(ec["pendiente"])
+    if pago_directo(s):
+        return "dir", "💬 paga a oficina"
+    return "pend", "Falta " + pesos0(ec["pendiente"])
 
 
 def vista_oficina() -> None:
@@ -966,6 +1003,10 @@ def vista_oficina() -> None:
         if not MODO_LOCAL and st.button("Cerrar sesión", width="stretch"):
             st.logout()
 
+    if mi_rol != "operaciones":
+        nuevas = contar_novedades(usuario)
+        pantallas = {**pantallas, (f"🔔 {nuevas}" if nuevas else "🔔"): "novedades"}
+
     vista = qp.get("vista")
     if vista not in pantallas.values():          # pantalla que su rol no ve -> agenda
         vista = None
@@ -986,6 +1027,10 @@ def vista_oficina() -> None:
         vista_plan(usuario)
     elif vista == "cobranza":
         vista_cobranza(usuario)
+    elif vista == "novedades":
+        vista_novedades(usuario)
+    elif vista == "resumen" and es_duena(usuario):
+        vista_resumen(usuario)
     elif vista == "gastos":
         vista_gastos(usuario)
     else:
@@ -1005,6 +1050,13 @@ def siguiente_dia_laboral(d: date) -> date:
 
 
 @st.cache_data(ttl=300, show_spinner=False)
+def tecnicos_lavado() -> set[str]:
+    filas = google().leer_tabla(SHEET_ID, "Personal")
+    return {f.get("Nombre", "").strip() for f in filas
+            if "lavado" in str(f.get("Puesto", "")).lower() and f.get("Nombre", "").strip()
+            and str(f.get("Activo (SI/NO)", "SI")).strip().upper() != "NO"}
+
+
 def choferes() -> list[str]:
     filas = google().leer_tabla(SHEET_ID, "Personal")
     ch = sorted({f.get("Nombre", "").strip() for f in filas
@@ -1114,6 +1166,7 @@ def vista_plan(usuario: str) -> None:
     st.caption(f"{DIAS[dia.weekday()]} {dia.day} {MESES[dia.month - 1]} · {len(servicios)} servicios. "
                "En cada servicio elige primero a la **coordinadora** y después al resto.")
 
+    hist = dotacion.historial(tabla("Asignaciones"), tabla("Cierres"), tabla("Bitacora"))
     plan = []
     for s in servicios:
         a = guardadas.get(s.event_id, {})
@@ -1124,6 +1177,12 @@ def vista_plan(usuario: str) -> None:
             st.markdown(md(f"**{hhmm(s.inicio)} · {etiqueta(s)}**"))
             if s.direccion:
                 st.caption(md(f"📍 {s.direccion}"))
+            if not es_tapete(s):
+                rec = dotacion.recomendar(hist, s.tipo_servicio, s.metros, s.banos)
+                datos_s = " · ".join(x for x in (f"{s.metros} m²" if s.metros else "",
+                                                 f"{s.banos} baños" if s.banos else "") if x)
+                st.caption(md((f"📐 {datos_s} — " if datos_s else "") +
+                              dotacion.texto(rec, s.tipo_servicio, s.metros, s.banos)))
             personas = st.multiselect("Personal", gente, key=kp, placeholder="Coordinadora y equipo")
         plan.append({"s": s, "personas": personas, "cam": None, "parada": None})
 
@@ -1148,7 +1207,9 @@ def vista_plan(usuario: str) -> None:
             ini = s.inicio.astimezone(TZ) if s.inicio else None
             datos.append({"id": s.event_id, "pos": coords.get(s.direccion), "nombre": s.cliente,
                           "hora": ini.hour * 60 + ini.minute if ini else 9 * 60,
-                          "personas": n or (1 if es_lavado(s) else 3)})
+                          "personas": n or (1 if es_lavado(s) else
+                                            (dotacion.recomendar(hist, s.tipo_servicio, s.metros, s.banos)
+                                             or {"personas": 3})["personas"])})
         sug, avisos = rutas.sugerir(datos, activas, cupo, base)
         st.session_state["pl_sugerencia"] = {"dia": dia.isoformat(), "rutas": sug, "avisos": avisos}
         st.rerun()
@@ -1206,17 +1267,22 @@ def vista_plan(usuario: str) -> None:
         for x in p["personas"]:
             cuenta.setdefault(x, []).append(p["s"].cliente)
     tipo_de = {p["s"].cliente: es_lavado(p["s"]) for p in plan}
-    dobles = {k: v for k, v in cuenta.items()
-              if len(v) > 1 and (not all(tipo_de.get(c) for c in v) or len(v) > 3)}
+    tecnicos = tecnicos_lavado()
+    # Solo los técnicos de lavado (Puesto con "lavado" en Personal) hacen más de un servicio al día,
+    # y solo lavados (hasta 3). Cualquier otra persona en 2 servicios es un error.
+    dobles = {k: v for k, v in cuenta.items() if len(v) > 1 and (
+        k not in tecnicos or not all(tipo_de.get(c) for c in v) or len(v) > 3)}
     if dobles:
-        st.warning("Revisa: estas personas quedaron en una limpiezas/pre mudanza/post obra y otro servicio, "
-                   "o en más de 3 lavados: " + "; ".join(f"{k} ({', '.join(v)})" for k, v in dobles.items()))
+        st.warning("Revisa: estas personas quedaron en más de un servicio. Solo los técnicos de lavado "
+                   f"({', '.join(sorted(tecnicos)) or 'ninguno en Personal'}) pueden hacer varios, y solo lavados "
+                   "(máximo 3): " + "; ".join(f"{k} ({', '.join(v)})" for k, v in dobles.items()))
     sin = [p["s"].cliente for p in plan if not p["personas"] and (p["s"].codigos[:1] or [""])[0] not in ("ENT", "REC", "TAP", "ENTTAP")]
     st.caption(f"👥 {len(cuenta)} personas asignadas · sin personal: {', '.join(sin) or 'ninguno'}")
 
     if st.button("💾 Guardar plan", type="primary", width="stretch"):
         gg = google()
         with st.spinner("Guardando…"):
+            gg.asegurar_tabla(SHEET_ID, "Asignaciones")       # agrega columnas nuevas (Tipo, Metros…)
             for p in plan:
                 s = p["s"]
                 datos = {"Fecha servicio": dia.isoformat(), "Event ID": s.event_id, "Cliente": s.cliente,
@@ -1224,6 +1290,8 @@ def vista_plan(usuario: str) -> None:
                          "Coordinadora": p["personas"][0] if p["personas"] else "",
                          "Camioneta": p["cam"] or "", "Chofer": chofer_de.get(p["cam"] or "", ""),
                          "Parada": p["parada"] or "",
+                         "Tipo": dotacion.tipo_base(s.tipo_servicio), "Metros": s.metros, "Baños": s.banos,
+                         "Personas": len(p["personas"]),
                          "Registró": usuario, "Registrado": datetime.now(TZ).strftime("%Y-%m-%d %H:%M")}
                 previo = guardadas.get(s.event_id)
                 if previo:
@@ -1317,21 +1385,32 @@ def vista_agenda(usuario: str) -> None:
         d = lunes + timedelta(days=i)
         del_dia = [s for s in servicios if fecha_servicio(s) == d]
         sabado = d.weekday() == 5
-        evs = []
+        evs, liq_dia, pc_dia = [], 0, 0.0
         for s in del_dia:
             ec = cuenta(s)
             clase, monto = estado_chip(s, ec, s.event_id in tardes, sabado)
             horas = negocio.horas_bitacora(bit, s.event_id)
-            marcas = ("📍" if horas["llegada"] else "") + ("✍️" if cierre_de(s) else "")
+            firmo = bool(cierre_de(s))
+            marcas = ("📍" if horas["llegada"] else "") + ("✍️" if firmo else "")
+            pasos = " · ".join(x for x in (
+                "✓ llegó" if horas["llegada"] else "", "🏁 terminó" if horas["salida"] else "",
+                "✍️ firmó" if firmo else "") if x) or ("" if fecha_servicio(s) > hoy() else "sin llegada todavía")
+            tipo = s.tipo_servicio.split(" · ")[0]
+            tipo = "" if tipo.lower().startswith("sin código") else tipo
             evs.append({"id": s.event_id, "hora": hhmm(s.inicio), "cliente": corto(s.cliente),
-                        "tipo": s.tipo_servicio.split(" · ")[0], "monto": monto, "clase": clase, "marcas": marcas})
+                        "cliente_largo": s.cliente, "tipo": tipo, "monto": monto, "clase": clase,
+                        "marcas": marcas, "pasos": pasos})
             if not sabado:
                 venta += ec["base"] or 0
                 por_cobrar += ec["pendiente"] or 0
                 n_trab += 1
-        dias.append({"nombre": DIAS[i] + (" · reag." if sabado else ""), "num": d.day,
+            if not ec["nada_hoy"]:
+                liq_dia += 1 if ec["liquidado"] else 0
+                pc_dia += ec["pendiente"] or 0
+        dias.append({"nombre": DIAS[i] + (" · reag." if sabado else ""), "corto": DIAS[i], "num": d.day,
                      "resumen": (f"{len(del_dia)} serv." if del_dia else ""), "hoy": d == hoy(),
-                     "sabado": sabado, "eventos": evs})
+                     "sabado": sabado, "eventos": evs,
+                     "totales": {"servicios": len(del_dia), "liquidados": liq_dia, "por_cobrar": pesos0(pc_dia)}})
 
     abierto, nav = agenda_semanal(dias, titulo, key=f"agenda_{lunes.isoformat()}")
     if abierto:
@@ -1345,6 +1424,8 @@ def vista_agenda(usuario: str) -> None:
 
     avisos_oficina(usuario, tardes, servicios)
 
+    if not es_duena(usuario):
+        return
     with st.expander(f"Totales de la semana · {n_trab} servicios"):
         a, b = st.columns(2)
         a.metric("Venta (sin IVA)", pesos(venta))
@@ -1393,13 +1474,16 @@ def avisos_oficina(usuario: str, tardes: set, servicios: list) -> None:
                     if st.button("Abrir ficha", key=f"nl_{p.get('ID')}"):
                         ir(ver=p.get("Event ID"))
                 if st.button("🔄 Revisar banco ahora", key="conciliar_ya"):
-                    n = conciliacion.conciliar(google(), SHEET_ID)
+                    n = conciliacion.conciliar(google(), SHEET_ID, servicios_ventana(), hoy())
                     refrescar()
                     st.session_state["aviso_conc"] = f"{n} pago(s) confirmados con BanBajío."
                     st.rerun()
     aviso_c = st.session_state.pop("aviso_conc", None)
     if aviso_c:
         st.success(aviso_c)
+    if rol(usuario) in ("dueña", "administración", "rrhh"):
+        depositos_sin_identificar(usuario)
+        pagos_directos_pendientes()
 
     sin_llegada = [s for s in servicios if s.event_id in tardes]
     if sin_llegada:
@@ -1581,6 +1665,95 @@ def ficha(event_id: str, usuario: str) -> None:
             st.code(texto, language=None, wrap_lines=True)
 
 
+# =================================================================== banco ↔ servicios
+
+@st.cache_data(ttl=300, max_entries=2, show_spinner=False)
+def _eventos_ventana(a: date, b: date) -> list[dict]:
+    return google().eventos(CALENDAR_ID, datetime.combine(a, datetime.min.time(), TZ),
+                            datetime.combine(b, datetime.min.time(), TZ))
+
+
+def servicios_ventana() -> list:
+    a, b = hoy() - timedelta(days=40), hoy() + timedelta(days=31)
+    return [parsear_evento(ev, "Servicios CleanTox") for ev in _eventos_ventana(a, b) if es_servicio(ev)]
+
+
+def depositos_sin_identificar(usuario: str) -> None:
+    """Depósitos de BanBajío que no se pudieron ligar solos (pagó otra persona / empresa)."""
+    if conciliacion.HOJA_MOV not in google().pestanas(SHEET_ID):
+        return
+    libres = conciliacion.depositos_libres(tabla(conciliacion.HOJA_MOV), hoy(), dias=15)
+    if not libres:
+        return
+    servs = servicios_ventana()
+    with st.expander(f"🏦 Depósitos sin identificar ({len(libres)}) · ¿de qué cliente son?"):
+        st.caption("Llegaron al banco pero no tienen el nombre de un cliente del calendario. Revisa el comprobante "
+                   "en WhatsApp y elige el servicio. Si no es de un cliente (préstamo, devolución…), márcalo.")
+        for m in libres:
+            mid = str(m.get(conciliacion.COL_ID) or m["_fila"])
+            monto = g.numero(m.get("Importe"))
+            st.markdown(md(f"**{pesos(monto)}** · {m.get('Fecha')} · de **{m.get(conciliacion.COL_CONTRA, '')}**"
+                           f" · {m.get('Concepto', '')}"))
+            nombre, por_monto = conciliacion.candidatos(m, servs, lambda s: cuenta(s)["pendiente"])
+            sugeridos = {s.event_id: s for s in (por_monto + nombre)}
+            otros = {s.event_id: s for s in servs if s.event_id not in sugeridos
+                     and (cuenta(s)["pendiente"] or 0) > 0 and fecha_servicio(s) <= hoy() + timedelta(days=30)}
+            opciones = list(sugeridos) + sorted(otros, key=lambda e: fecha_servicio(otros[e]), reverse=True)
+            todos = {**sugeridos, **otros}
+            if not opciones:
+                st.caption("No hay servicios con saldo pendiente en esas fechas.")
+            a, b = st.columns([3, 1])
+            eid = a.selectbox("Servicio", opciones, key=f"dep_s_{mid}", label_visibility="collapsed",
+                              format_func=lambda e: ("⭐ " if e in sugeridos else "") +
+                              f"{fecha_servicio(todos[e]):%d/%m} · {todos[e].cliente} · falta "
+                              f"{pesos(calculos.cobrar(cuenta(todos[e])['pendiente'] or 0, 'Transferencia'))}")
+            if opciones and b.button("Es de este", key=f"dep_ok_{mid}", width="stretch"):
+                s = todos[eid]
+                pid = google().agregar_pago(
+                    SHEET_ID, fecha_servicio=fecha_servicio(s).isoformat(), event_id=s.event_id, cliente=s.cliente,
+                    monto=monto, metodo="Transferencia", referencia=str(m.get("Clave de rastreo", "")),
+                    registro=usuario, estado=g.CONFIRMADO,
+                    notas=f"Depósito BanBajío {m.get('Fecha')} de {m.get(conciliacion.COL_CONTRA, '')}",
+                    anticipo=anticipo_para_pago(s))
+                google().actualizar(SHEET_ID, conciliacion.HOJA_MOV, m["_fila"], {
+                    conciliacion.COL_CLIENTE: f"{s.cliente} · {fecha_servicio(s)} · pago {pid}", "Estado": "Conciliado"})
+                refrescar(); st.rerun()
+            if st.button("No es de un cliente", key=f"dep_no_{mid}"):
+                google().actualizar(SHEET_ID, conciliacion.HOJA_MOV, m["_fila"],
+                                    {"Estado": conciliacion.NO_ES_COBRO, "Notas": f"Marcado por {usuario}"})
+                refrescar(); st.rerun()
+            st.divider()
+
+
+def pagos_directos_pendientes() -> None:
+    """La coordinadora dijo 'pagó directo a la oficina' hace más de 24 h y no ha llegado nada."""
+    limite = datetime.now(TZ) - timedelta(hours=24)
+    pend = []
+    for b in tabla("Bitacora"):
+        if b.get("Evento") != EV_PAGO_DIRECTO:
+            continue
+        try:
+            cuando = datetime.fromisoformat(str(b.get("Hora")))
+        except ValueError:
+            continue
+        if cuando > limite:
+            continue
+        pagos = [p for p in g.pagos_de_evento(tabla("Pagos"), b.get("Event ID")) if p.get("Estado") != g.RECHAZADO]
+        if not pagos:
+            pend.append(b)
+    if not pend:
+        return
+    with st.expander(f"💬 Dijeron que pagaron directo y no ha llegado ({len(pend)})", expanded=True):
+        st.caption("La coordinadora marcó que el cliente paga directo a la oficina hace más de 24 h y no hay "
+                   "depósito ni pago registrado. Revisa WhatsApp o mándale recordatorio al cliente (desde Cobranza).")
+        for b in pend:
+            a, c = st.columns([4, 1])
+            a.markdown(md(f":red[**{b.get('Cliente')}**] · servicio {b.get('Fecha servicio')} · "
+                          f"marcó {b.get('Coordinadora')}"))
+            if c.button("Ficha", key=f"pd_{b.get('Event ID')}"):
+                ir(ver=b.get("Event ID"))
+
+
 # =================================================================== CleanTox Central: cobranza
 
 @st.cache_data(ttl=300, max_entries=6, show_spinner="Leyendo servicios del mes…")
@@ -1655,6 +1828,171 @@ def vista_cobranza(usuario: str) -> None:
                                           monto=monto, metodo=metodo, referencia=ref, registro=usuario,
                                           estado=g.CONFIRMADO, notas="Registrado desde Cobranza")
                     refrescar(); st.rerun()
+
+
+# =================================================================== campanita 🔔
+
+def lista_novedades(usuario: str) -> list[dict]:
+    hojas = google().pestanas(SHEET_ID)
+    tablas = {t: tabla(t) for t in ("Pagos", "Bitacora", "Cierres", "Extras servicio", "Gastos")}
+    if conciliacion.HOJA_MOV in hojas:
+        tablas["Movimientos"] = tabla(conciliacion.HOJA_MOV)
+    return novedades.armar(tablas, datetime.now(TZ), rol(usuario))
+
+
+def contar_novedades(usuario: str) -> int:
+    try:
+        visto, _ = novedades.visto_hasta(tabla(novedades.HOJA_VISTAS), usuario, TZ)
+        return sum(1 for n in lista_novedades(usuario) if visto is None or n["cuando"] > visto)
+    except Exception:
+        return 0
+
+
+def vista_novedades(usuario: str) -> None:
+    st.subheader("🔔 Novedades")
+    visto, fila = novedades.visto_hasta(tabla(novedades.HOJA_VISTAS), usuario, TZ)
+    lista = lista_novedades(usuario)
+    nuevas = [n for n in lista if visto is None or n["cuando"] > visto]
+    a, b = st.columns([3, 2])
+    a.caption(f"Últimos {novedades.DIAS} días · {len(nuevas)} sin ver")
+    if b.button("✓ Marcar todo como visto", width="stretch", disabled=not nuevas):
+        ahora = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
+        if fila:
+            google().actualizar(SHEET_ID, novedades.HOJA_VISTAS, fila, {"Visto hasta": ahora})
+        else:
+            google().agregar(SHEET_ID, novedades.HOJA_VISTAS, {"Usuario": usuario, "Visto hasta": ahora})
+        refrescar(); st.rerun()
+    solo = st.toggle("Solo lo importante", value=False)
+    if not lista:
+        st.caption("Sin movimientos en los últimos días.")
+    dia_previo = None
+    for i, n in enumerate(lista):
+        if solo and not n["importante"]:
+            continue
+        dia = n["cuando"].date()
+        if dia != dia_previo:
+            st.markdown(f"**{'Hoy' if dia == hoy() else 'Ayer' if dia == hoy() - timedelta(days=1) else f'{dia:%d/%m}'}**")
+            dia_previo = dia
+        nueva = visto is None or n["cuando"] > visto
+        texto = f"{n['icono']} {n['cuando']:%H:%M} · {n['texto']}"
+        c1, c2 = st.columns([5, 1])
+        c1.markdown(md((":red[●] " if n["importante"] and nueva else "🔵 " if nueva else "") + texto))
+        if n["event_id"] and c2.button("Ver", key=f"nov_{i}"):
+            ir(ver=n["event_id"], vista=None)
+
+
+# =================================================================== CleanTox Central: resumen (solo dueñas)
+
+MESES_LARGO = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE",
+               "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"]
+
+
+@st.cache_data(ttl=900, max_entries=6, show_spinner=False)
+def caja_del_mes(anio: int, mes: int) -> tuple[float, dict]:
+    """Salidas de efectivo del mes en Gastos 2026 (pestaña del mes). Devuelve (total, por categoría)."""
+    gg = google()
+    pestana = next((p for p in gg.pestanas(GASTOS_SHEET_ID) if p.strip().upper() == MESES_LARGO[mes - 1]), None)
+    if not pestana:
+        return 0.0, {}
+    total, cats = 0.0, {}
+    for r in gg.valores(GASTOS_SHEET_ID, f"'{pestana}'!A3:F1000"):
+        r = list(r) + [""] * 6
+        if str(r[3]).strip().upper() != "SALIDA":
+            continue
+        m = g.numero(r[4])
+        total += m
+        c = str(r[2]).strip() or "Sin categoría"
+        cats[c] = cats.get(c, 0) + m
+    return round(total, 2), cats
+
+
+@st.cache_data(ttl=3600, max_entries=6, show_spinner=False)
+def nomina_del_mes(anio: int, mes: int) -> dict:
+    gg = google()
+    pestana = next((p for p in gg.pestanas(NOMINA_SHEET_ID) if p.strip().upper() == MESES_LARGO[mes - 1]), None)
+    if not pestana:
+        return {"total": 0.0, "transfer": 0.0, "efectivo": 0.0, "semanas": 0}
+    rs = nomina.semanas_de_pestana(gg.valores(NOMINA_SHEET_ID, f"'{pestana}'!A1:CZ80"), MESES_LARGO[mes - 1])
+    return {"total": round(sum(r["Total nómina"] for r in rs), 2),
+            "transfer": round(sum(r["Transferencia"] for r in rs), 2),
+            "efectivo": round(sum(r["Efectivo entregado"] for r in rs), 2),
+            "semanas": len({r["Semana"] for r in rs})}
+
+
+def banco_del_mes(anio: int, mes: int) -> dict:
+    movs = tabla(conciliacion.HOJA_MOV) if conciliacion.HOJA_MOV in google().pestanas(SHEET_ID) else []
+    entradas, salidas, cats = 0.0, 0.0, {}
+    for m in movs:
+        f = conciliacion._fecha_mov(m.get("Fecha"))
+        if not f or (f.year, f.month) != (anio, mes):
+            continue
+        x = g.numero(m.get("Importe"))
+        if m.get("Tipo") == "Abono" and m.get("Estado") != conciliacion.NO_ES_COBRO:
+            entradas += x
+        elif m.get("Tipo") == "Cargo":
+            c = m.get("Categoría") or "Sin categoría"
+            if c == "Nómina":
+                continue                      # la nómina se cuenta aparte, completa
+            salidas += abs(x)
+            cats[c] = cats.get(c, 0) + abs(x)
+    return {"entradas": round(entradas, 2), "salidas": round(salidas, 2), "cats": cats}
+
+
+def vista_resumen(usuario: str) -> None:
+    st.subheader("📊 Resumen del mes")
+    meses, d = [], hoy().replace(day=1)
+    for _ in range(6):
+        meses.append(d)
+        d = (d - timedelta(days=1)).replace(day=1)
+    mes = st.selectbox("Mes", meses, format_func=lambda m: f"{MESES_LARGO[m.month - 1].title()} {m.year}",
+                       label_visibility="collapsed")
+    servicios = [parsear_evento(ev, "Servicios CleanTox") for ev in eventos_mes(mes.year, mes.month)
+                 if es_servicio(ev)]
+    servicios = [s for s in servicios if fecha_servicio(s).weekday() != 5]      # sábado = por reagendar
+    hechos = [s for s in servicios if fecha_servicio(s) <= hoy()]
+    cli = cobranza.por_cliente(hechos, tabla("Pagos"), tabla("Extras servicio"), tabla("Cobros externos"))
+    r = cobranza.resumen(cli)
+    agendado = cobranza.resumen(cobranza.por_cliente(servicios, [], tabla("Extras servicio"), []))["venta"]
+    efectivo, cats_ef = caja_del_mes(mes.year, mes.month)
+    banco = banco_del_mes(mes.year, mes.month)
+    nom = nomina_del_mes(mes.year, mes.month)
+    gastos = efectivo + banco["salidas"]
+    resultado = r["venta"] - gastos - nom["total"]
+
+    a, b = st.columns(2)
+    a.metric("Venta (sin IVA)", pesos0(r["venta"]), f"{len(hechos)} servicios hechos", delta_color="off")
+    b.metric("Cobrado (sin IVA)", pesos0(r["cobrado"]), f"falta {pesos0(r['por_cobrar'])}", delta_color="off")
+    a, b = st.columns(2)
+    a.metric("Gastos", pesos0(gastos), f"efectivo {pesos0(efectivo)} · banco {pesos0(banco['salidas'])}",
+             delta_color="off")
+    b.metric("Nómina", pesos0(nom["total"]), f"{nom['semanas']} semanas", delta_color="off")
+    st.metric("Resultado aproximado", pesos0(resultado),
+              f"{(resultado / r['venta'] * 100):.0f}% de la venta" if r["venta"] else None,
+              delta_color="normal" if resultado >= 0 else "inverse")
+    if agendado > r["venta"]:
+        st.caption(f"Con lo que falta por hacer este mes, la venta agendada es {pesos0(agendado)}.")
+    st.caption("Es un resumen administrativo, no fiscal: la venta es por servicio hecho (sin IVA); los gastos salen "
+               "de Gastos 2026 (efectivo) y de los cargos de BanBajío (sin nómina); la nómina, de Nomina 2026.")
+
+    with st.expander("Gastos por categoría"):
+        todas = dict(cats_ef)
+        for c, v in banco["cats"].items():
+            todas[f"{c} (banco)"] = v
+        if todas:
+            st.dataframe(pd.DataFrame(sorted(todas.items(), key=lambda t: -t[1]), columns=["Categoría", "Monto"]),
+                         hide_index=True, width="stretch",
+                         column_config={"Monto": st.column_config.NumberColumn(format="$%.0f")})
+        else:
+            st.caption("Sin gastos registrados en este mes.")
+    with st.expander("Banco del mes"):
+        a, b = st.columns(2)
+        a.metric("Depósitos", pesos0(banco["entradas"]))
+        b.metric("Cargos (sin nómina)", pesos0(banco["salidas"]))
+        st.caption("Los depósitos incluyen IVA; la venta de arriba no.")
+    with st.expander("Nómina del mes"):
+        a, b = st.columns(2)
+        a.metric("Por transferencia", pesos0(nom["transfer"]))
+        b.metric("En efectivo", pesos0(nom["efectivo"]))
 
 
 # =================================================================== CleanTox Central: gastos

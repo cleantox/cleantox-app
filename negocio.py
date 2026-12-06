@@ -136,7 +136,13 @@ def horas_bitacora(bitacora: list[dict], event_id: str) -> dict:
             h = datetime.fromisoformat(b.get("Hora", ""))
         except ValueError:
             continue
-        clave = "llegada" if b.get("Evento") == "Llegada" else "salida"
+        ev = b.get("Evento")
+        if ev == "Llegada":
+            clave = "llegada"
+        elif ev in ("Salida", "Salida sin pago"):
+            clave = "salida"
+        else:                       # otros avisos (p. ej. "Pago directo a oficina") no son horas
+            continue
         if out[clave] is None:
             out[clave] = h
             out["coordinadora"] = out["coordinadora"] or b.get("Coordinadora", "")

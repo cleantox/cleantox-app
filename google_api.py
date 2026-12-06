@@ -50,10 +50,12 @@ TABLAS = {
     "Borradores cierre": ["Event ID", "Datos", "Actualizado"],
     "Ubicaciones": ["Dirección", "Lat", "Lon", "Fuente", "Registrado"],
     "Asignaciones": ["Fecha servicio", "Event ID", "Cliente", "Servicio", "Personal", "Coordinadora",
-                     "Camioneta", "Chofer", "Registró", "Registrado", "Parada"],
+                     "Camioneta", "Chofer", "Registró", "Registrado", "Parada", "Tipo", "Metros", "Baños",
+                     "Personas"],
     # CleanTox Central
     "Cobros externos": ["ID", "Registrado", "Event ID", "Fecha servicio", "Cliente", "Abono sin IVA",
                         "Fuente", "Registró", "Notas"],
+    "Novedades vistas": ["Usuario", "Visto hasta"],
     "Gastos": ["ID", "Registrado", "Fecha", "Registró", "Concepto", "Categoría", "Monto", "Método",
                "Camioneta", "Ticket", "Estado", "Aprobó", "Fecha aprobación", "Notas"],
 }

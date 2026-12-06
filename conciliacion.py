@@ -133,10 +133,18 @@ def sin_llegar(pagos: list[dict], ahora: datetime) -> list[dict]:
     return out
 
 
-def conciliar(gg, sheet_id: str) -> int:
-    """Confirma en la hoja los pares seguros. Devuelve cuántos pagos confirmó."""
+def conciliar(gg, sheet_id: str, servicios: list | None = None, hoy: date | None = None) -> int:
+    """1) Confirma pagos que reportaron las coordinadoras. 2) Si se pasan servicios, registra los
+    depósitos que llegaron directo al banco a nombre del cliente. Devuelve cuántos movimientos ligó."""
     if HOJA_MOV not in gg.pestanas(sheet_id):
         return 0
+    n = _confirmar_reportados(gg, sheet_id)
+    if servicios:
+        n += aplicar_depositos(gg, sheet_id, servicios, hoy or date.today())
+    return n
+
+
+def _confirmar_reportados(gg, sheet_id: str) -> int:
     pagos = gg.leer_pagos(sheet_id)
     movs = gg.leer_tabla(sheet_id, HOJA_MOV)
     pares = emparejar(pagos, movs)
@@ -146,3 +154,102 @@ def conciliar(gg, sheet_id: str) -> int:
             COL_CLIENTE: f"{p.get('Cliente', '')} · {p.get('Fecha servicio', '')} · pago {p.get('ID', '')}",
             "Estado": "Conciliado"})
     return len(pares)
+
+
+# =============================================================================================
+# Depósitos que llegan directo al banco (el cliente transfirió y la coordinadora no registró nada)
+
+DIAS_ATRAS = 10      # un depósito puede ser de un servicio de hasta 10 días antes…
+DIAS_ADELANTE = 30   # …o un anticipo de un servicio de hasta 30 días después
+NO_ES_COBRO = "No es cobro de cliente"
+
+
+def coincide_nombre(cliente: str, texto: str) -> bool:
+    """El nombre del cliente aparece en quién depositó / concepto. Con 2+ palabras pide 2 coincidencias."""
+    pegado = _txt(texto).replace(" ", "")
+    ws = _palabras(cliente)
+    hits = [w for w in ws if w in pegado]
+    return bool(ws) and len(hits) >= (2 if len(ws) >= 2 else 1)
+
+
+def depositos_libres(movimientos: list[dict], hoy: date, dias: int = 20) -> list[dict]:
+    out = []
+    for m in movimientos:
+        f = _fecha_mov(m.get("Fecha"))
+        if (m.get("Tipo") == "Abono" and m.get("Estado") not in ("Conciliado", NO_ES_COBRO)
+                and not str(m.get(COL_CLIENTE) or "").strip() and f and f >= hoy - timedelta(days=dias)
+                and _num(m.get("Importe")) > 0):
+            out.append(m)
+    return out
+
+
+def _fecha_s(s) -> date | None:
+    return s.inicio.date() if getattr(s, "inicio", None) else None
+
+
+def candidatos(m: dict, servicios: list, pendiente_de) -> tuple[list, list]:
+    """(por nombre, por monto) — servicios en la ventana de fechas que podrían ser de este depósito."""
+    f = _fecha_mov(m.get("Fecha"))
+    texto = f"{m.get(COL_CONTRA, '')} {m.get('Concepto', '')}"
+    monto = _num(m.get("Importe"))
+    en_ventana = [s for s in servicios if _fecha_s(s)
+                  and f - timedelta(days=DIAS_ATRAS) <= _fecha_s(s) <= f + timedelta(days=DIAS_ADELANTE)]
+    por_nombre = [s for s in en_ventana if coincide_nombre(s.cliente or "", texto)]
+    import calculos
+    por_monto = []
+    for s in en_ventana:
+        p = pendiente_de(s)
+        if p and abs(calculos.cobrar(p, "Transferencia") - monto) <= 1:
+            por_monto.append(s)
+    return por_nombre, por_monto
+
+
+def es_el_anticipo(s, monto: float, pagos_s: list[dict]) -> bool:
+    """El depósito es el anticipo que ya está anotado en el calendario (no hay que sumarlo otra vez)."""
+    return bool(s.anticipo) and abs(float(s.anticipo) - monto) <= 1 and not pagos_s
+
+
+def aplicar_depositos(gg, sheet_id: str, servicios: list, hoy: date) -> int:
+    """Liga depósitos de BanBajío a servicios por NOMBRE y registra el pago como Confirmado."""
+    import calculos
+    if HOJA_MOV not in gg.pestanas(sheet_id):
+        return 0
+    movs = gg.leer_tabla(sheet_id, HOJA_MOV)
+    pagos = gg.leer_pagos(sheet_id)
+    extras = gg.leer_tabla(sheet_id, "Extras servicio")
+
+    def pagos_de(s):
+        return [p for p in pagos if p.get("Event ID") == s.event_id and p.get("Estado") != "Rechazado"]
+
+    def pendiente_de(s):
+        ec = calculos.estado_cuenta(s, pagos_de(s), [e for e in extras if e.get("Event ID") == s.event_id])
+        return None if ec["nada_hoy"] else ec["pendiente"]
+
+    n = 0
+    for m in depositos_libres(movs, hoy):
+        monto = _num(m.get("Importe"))
+        por_nombre, _ = candidatos(m, servicios, pendiente_de)
+        con_saldo = [s for s in por_nombre if (pendiente_de(s) or 0) > 0 or es_el_anticipo(s, monto, pagos_de(s))]
+        if len(con_saldo) > 1:     # varios servicios del mismo cliente: el que cuadre con el monto
+            exactos = [s for s in con_saldo if abs(calculos.cobrar(pendiente_de(s) or 0, "Transferencia") - monto) <= 1
+                       or es_el_anticipo(s, monto, pagos_de(s))]
+            con_saldo = exactos if len(exactos) == 1 else []
+        if len(con_saldo) != 1:
+            continue
+        s = con_saldo[0]
+        f = _fecha_s(s).isoformat()
+        if es_el_anticipo(s, monto, pagos_de(s)):
+            gg.actualizar(sheet_id, HOJA_MOV, m["_fila"], {
+                COL_CLIENTE: f"{s.cliente} · {f} · anticipo (ya estaba en el calendario)", "Estado": "Conciliado"})
+            n += 1
+            continue
+        pid = gg.agregar_pago(sheet_id, fecha_servicio=f, event_id=s.event_id, cliente=s.cliente,
+                              monto=monto, metodo="Transferencia", referencia=str(m.get("Clave de rastreo", "")),
+                              registro=QUIEN, estado="Confirmado",
+                              notas=f"Depósito BanBajío {m.get('Fecha')} de {m.get(COL_CONTRA, '')}",
+                              anticipo=0.0 if pagos_de(s) else float(s.anticipo or 0))
+        pagos.append({"Event ID": s.event_id, "Monto": monto, "Método": "Transferencia", "Estado": "Confirmado"})
+        gg.actualizar(sheet_id, HOJA_MOV, m["_fila"], {
+            COL_CLIENTE: f"{s.cliente} · {f} · pago {pid}", "Estado": "Conciliado"})
+        n += 1
+    return n

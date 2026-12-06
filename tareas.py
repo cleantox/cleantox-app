@@ -59,7 +59,8 @@ def main(modo: str) -> None:
                                                    "Fecha": ahora.strftime("%Y-%m-%d %H:%M")})
             print("Alerta de retraso enviada")
         try:
-            print("Pagos conciliados con BanBajío:", conciliacion.conciliar(gg, sheet))
+            ventana = negocio.servicios_entre(gg, cal, hoy - timedelta(days=40), hoy + timedelta(days=31))
+            print("Pagos conciliados con BanBajío:", conciliacion.conciliar(gg, sheet, ventana, hoy))
         except Exception as e:                       # la conciliación nunca debe tumbar las alertas
             print("Conciliación falló:", type(e).__name__)
         if ahora.minute < 15:                        # una vez por hora
@@ -72,7 +73,9 @@ def main(modo: str) -> None:
         print("Renglones de nómina:", nomina.actualizar(gg, c.get("NOMINA_SHEET_ID", NOMINA_ID), sheet))
 
     elif modo == "conciliar":
-        print("Pagos conciliados con BanBajío:", conciliacion.conciliar(gg, sheet))
+        hoy = ahora.date()
+        ventana = negocio.servicios_entre(gg, cal, hoy - timedelta(days=40), hoy + timedelta(days=31))
+        print("Pagos conciliados con BanBajío:", conciliacion.conciliar(gg, sheet, ventana, hoy))
 
     elif modo == "reporte":
         lunes = ahora.date() - timedelta(days=ahora.weekday() + 7)
