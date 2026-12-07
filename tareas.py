@@ -80,14 +80,12 @@ def main(modo: str) -> None:
     elif modo == "reporte":
         lunes = ahora.date() - timedelta(days=ahora.weekday() + 7)
         servicios = negocio.servicios_entre(gg, cal, lunes, lunes + timedelta(days=7))
-        hist = []
-        if c.get("SERVICIOS_SHEET_ID"):
-            hist += negocio.historial_servicios_sheet(gg, c["SERVICIOS_SHEET_ID"])
+        hist = negocio.historial_fin(gg, c.get("FIN_SHEET_ID") or negocio.FIN_ID_DEFAULT)
         hist += negocio.historial_calendario(gg, cal, ahora.date() - timedelta(days=760), ahora.date() + timedelta(days=1))
-        futuros = {x["tel"] for x in negocio.historial_calendario(gg, cal, ahora.date() + timedelta(days=1),
-                                                                  ahora.date() + timedelta(days=370))}
-        recon = negocio.clientes_a_recontactar(hist, futuros, gg.leer_tabla(sheet, "Cierres"),
-                                               gg.leer_tabla(sheet, "Recompra"), ahora.date())
+        prox = negocio.historial_calendario(gg, cal, ahora.date() + timedelta(days=1), ahora.date() + timedelta(days=370))
+        recon = negocio.clientes_a_recontactar(hist, {x["tel"] for x in prox if x["tel"]}, gg.leer_tabla(sheet, "Cierres"),
+                                               gg.leer_tabla(sheet, "Recompra"), ahora.date(),
+                                               {negocio.clave_nombre(x["cliente"]) for x in prox})
         filas = negocio.reporte_semanal(servicios, gg.leer_pagos(sheet), gg.leer_tabla(sheet, "Extras servicio"),
                                         gg.leer_tabla(sheet, "Bitacora"), gg.leer_tabla(sheet, "Cierres"),
                                         recon, lunes)

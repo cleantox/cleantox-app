@@ -43,10 +43,20 @@ def _fecha(txt: str) -> date | None:
 
 # ------------------------------------------------------------------ historial
 
-def historial_servicios_sheet(gg: g.Google, sheet_id: str) -> list[dict]:
-    """Lee SERVICIOS2026: todas las pestañas, buscando las columnas Fecha / Nombre / Concepto / Contacto."""
+FIN_ID_DEFAULT = "1h9zFaFOba3sh4v2UHvTXALBRuTnJcrFXJAVCEEYlOYo"
+
+
+def historial_fin(gg: g.Google, fin_id: str = FIN_ID_DEFAULT) -> list[dict]:
+    """Servicios de FIN2026: solo las pestañas de ingresos '+ENERO' … '+DICIEMBRE'
+    (encabezados en la fila 3: Fecha / Nombre / Concepto / Contacto). Las filas sin teléfono
+    también entran: sirven para saber por nombre que el cliente ya volvió."""
+    return historial_servicios_sheet(gg, fin_id, prefijo="+", sin_tel=True)
+
+
+def historial_servicios_sheet(gg: g.Google, sheet_id: str, prefijo: str = "", sin_tel: bool = False) -> list[dict]:
+    """Lee las pestañas (que empiecen con `prefijo`), buscando las columnas Fecha / Nombre / Concepto / Contacto."""
     hist = []
-    for pestana in sorted(gg.pestanas(sheet_id)):
+    for pestana in sorted(p for p in gg.pestanas(sheet_id) if p.startswith(prefijo)):
         try:
             filas = gg.valores(sheet_id, f"'{pestana}'!A1:AF")
         except Exception:
@@ -65,8 +75,9 @@ def historial_servicios_sheet(gg: g.Google, sheet_id: str) -> list[dict]:
         for f in filas[enc_i + 1:]:
             f = list(f) + [""] * (len(norm) - len(f))
             t, d = tel10(f[i_t]), _fecha(f[i_f])
-            if t and d:
-                hist.append({"tel": t, "cliente": str(f[i_n]).strip(), "fecha": d,
+            nombre = str(f[i_n]).strip()
+            if d and (t or (sin_tel and nombre)):
+                hist.append({"tel": t or "", "cliente": nombre, "fecha": d,
                              "tipo": str(f[i_c]).strip() if i_c is not None else "", "fuente": pestana})
     return hist
 
@@ -80,19 +91,48 @@ def historial_calendario(gg: g.Google, cal_id: str, desde: date, hasta: date) ->
             continue
         s = parsear_evento(ev)
         t = tel10(s.telefono)
-        if t and s.inicio:
-            hist.append({"tel": t, "cliente": s.cliente, "fecha": s.inicio.astimezone(TZ).date(),
+        if s.inicio and (t or s.cliente):        # sin teléfono también cuenta (se cruza por nombre)
+            hist.append({"tel": t or "", "cliente": s.cliente, "fecha": s.inicio.astimezone(TZ).date(),
                          "tipo": s.tipo_servicio, "fuente": "calendario"})
     return hist
 
 
+def clave_nombre(nombre: str) -> str:
+    """'Gabriela de Noriega4' y 'gabriela  Noriega' -> 'gabriela noriega' (para cruzar servicios sin teléfono)."""
+    import re
+    import unicodedata
+    t = unicodedata.normalize("NFKD", nombre or "").encode("ascii", "ignore").decode().lower()
+    t = re.sub(r"^\s*[a-z]{2,}(?:y[a-z]{2,})+\s+", "", t)
+    w = [x for x in re.sub(r"[^a-z ]", " ", t).split()
+         if len(x) > 2 and x not in {"de", "del", "la", "las", "los", "por", "instagram", "me", "entere"}]
+    return " ".join(w[:2])
+
+
+def meses_entre(a: date, b: date) -> int:
+    return (b.year - a.year) * 12 + b.month - a.month - (1 if b.day < a.day else 0)
+
+
 def clientes_a_recontactar(historial: list[dict], futuros: set, cierres: list[dict],
-                           contactados: list[dict], hoy: date) -> list[dict]:
+                           contactados: list[dict], hoy: date, futuros_nombres: set | None = None) -> list[dict]:
+    """Toma el ÚLTIMO servicio de cada cliente (por teléfono y también por nombre, por si un servicio
+    posterior se agendó sin teléfono). Si el cliente ya volvió, se cuenta desde la fecha más reciente."""
+    futuros_nombres = futuros_nombres or set()
+    ultimo_nombre: dict[str, date] = {}
+    for h in historial:
+        k = clave_nombre(h["cliente"])
+        if " " in k and (k not in ultimo_nombre or h["fecha"] > ultimo_nombre[k]):
+            ultimo_nombre[k] = h["fecha"]
     ultimo: dict[str, dict] = {}
     for h in historial:
+        if not h["tel"]:
+            continue
         u = ultimo.get(h["tel"])
         if not u or h["fecha"] > u["fecha"]:
-            ultimo[h["tel"]] = h
+            ultimo[h["tel"]] = dict(h)
+    for t, h in ultimo.items():                 # ¿hubo uno más reciente con su nombre pero sin teléfono?
+        f = ultimo_nombre.get(clave_nombre(h["cliente"]))
+        if f and f > h["fecha"]:
+            h["fecha"] = f
     # lo que el cliente pidió en su último cierre
     pidio: dict[str, tuple] = {}
     for c in cierres:
@@ -108,7 +148,7 @@ def clientes_a_recontactar(historial: list[dict], futuros: set, cierres: list[di
 
     lista = []
     for t, h in ultimo.items():
-        if t in futuros:
+        if t in futuros or clave_nombre(h["cliente"]) in futuros_nombres:
             continue
         meses = MESES_DEFAULT
         if t in pidio and pidio[t][1] in INTERVALOS:
@@ -121,7 +161,7 @@ def clientes_a_recontactar(historial: list[dict], futuros: set, cierres: list[di
         if t in recientes and (hoy - recientes[t]).days < 30:
             continue
         lista.append({"tel": t, "cliente": h["cliente"], "ultimo": h["fecha"], "tipo": h["tipo"],
-                      "meses": meses, "vence": vence})
+                      "meses": meses, "vence": vence, "pasaron": meses_entre(h["fecha"], hoy)})
     return sorted(lista, key=lambda x: x["vence"])
 
 

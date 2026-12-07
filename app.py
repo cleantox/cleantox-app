@@ -240,16 +240,16 @@ def extras_lista() -> list[dict]:
 def recontactar() -> list[dict]:
     gg = google()
     h = []
-    if SERVICIOS_SHEET_ID:
-        try:
-            h += negocio.historial_servicios_sheet(gg, SERVICIOS_SHEET_ID)
-        except Exception:
-            pass
+    try:                                    # FIN2026 (+ENERO … +DICIEMBRE). SERVICIOS2026 ya no se usa.
+        h += negocio.historial_fin(gg, FIN_SHEET_ID)
+    except Exception:
+        pass
     h += negocio.historial_calendario(gg, CALENDAR_ID, hoy() - timedelta(days=760), hoy() + timedelta(days=1))
-    futuros = {x["tel"] for x in negocio.historial_calendario(gg, CALENDAR_ID, hoy() + timedelta(days=1),
-                                                              hoy() + timedelta(days=370))}
+    prox = negocio.historial_calendario(gg, CALENDAR_ID, hoy() + timedelta(days=1), hoy() + timedelta(days=370))
+    futuros = {x["tel"] for x in prox if x["tel"]}
+    futuros_nombres = {negocio.clave_nombre(x["cliente"]) for x in prox}
     return negocio.clientes_a_recontactar(h, futuros, gg.leer_tabla(SHEET_ID, "Cierres"),
-                                          gg.leer_tabla(SHEET_ID, "Recompra"), hoy())
+                                          gg.leer_tabla(SHEET_ID, "Recompra"), hoy(), futuros_nombres)
 
 
 def refrescar():
@@ -766,15 +766,15 @@ def formulario_cierre(s, quien: str, ec: dict) -> None:
     st.markdown("**Parte del cliente** — pásale el celular al cliente")
     st.markdown(f"Servicio: **{md(s.tipo_servicio)}**  \nTotal del servicio: **{pm(ec['base'])} + IVA**  \n"
                 f"Pendiente: **{pm(ec['efectivo'])}** en efectivo o **{pm(ec['transferencia'])}** con transferencia")
-    satis = st.radio("¿Qué tan satisfecho quedas?", CARAS, horizontal=True, index=None, key="satis", **guarda)
+    satis = st.radio("¿Qué tan satisfecho(a) queda con el servicio?", CARAS, horizontal=True, index=None, key="satis", **guarda)
     trato = st.radio("El trato del operador fue:", CARAS, horizontal=True, index=None, key="trato", **guarda)
-    agendar = st.radio("¿Te gustaría agendar de nuevo en…?", list(negocio.INTERVALOS), horizontal=True,
+    agendar = st.radio("¿Le gustaría agendar de nuevo en…?", list(negocio.INTERVALOS), horizontal=True,
                        index=None, key="agendar", **guarda)
     comentarios = st.text_area("Comentarios", key="comentarios", **guarda)
-    nombre = st.text_input("Tu nombre", key="nombre_firma", **guarda)
+    nombre = st.text_input("Su nombre", key="nombre_firma", **guarda)
     st.caption(TEXTO_LEGAL)
     st.markdown(f"[Aviso de privacidad]({PRIVACIDAD_URL}) · [Términos y condiciones]({TERMINOS_URL})")
-    st.markdown("**Firma aquí con el dedo** y luego toca *Usar esta firma*")
+    st.markdown("**Firme aquí con el dedo** y luego toque *Usar esta firma*")
     png = recuadro_firma("firma_cliente")
 
     if st.button("Guardar cierre", type="primary", width="stretch"):
@@ -820,7 +820,7 @@ def vista_comprobante(qp) -> None:
         st.stop()
     ev = evento(qp["c"])
     if not ev:
-        st.error("No encontramos este servicio. Escríbenos al 56 2169 1600.")
+        st.error("No encontramos este servicio. Escríbanos al 56 2169 1600.")
         st.stop()
     s = parsear_evento(ev)
     c = cierre_de(s)
@@ -1552,10 +1552,12 @@ def vista_recompra(usuario: str) -> None:
     st.caption(f"{len(lista)} cliente(s) cumplieron su plazo sin nuevo servicio. Los más antiguos primero.")
     for r in lista[:80]:
         with st.container(border=True):
-            st.markdown(md(f"**{r['cliente']}** · {r['tel']}  \núltimo: {r['ultimo']:%d/%m/%Y} ({r['tipo']})"))
+            st.markdown(md(f"**{r['cliente']}** · {r['tel']}  \núltimo servicio: {r['ultimo']:%d/%m/%Y} "
+                           f"({r['tipo']}) · hace {r.get('pasaron', r['meses'])} meses"))
             primer = (r["cliente"].split() or [""])[0]
-            texto = (f"Hola {primer}, te saluda CleanTox 💚. Ya pasaron {r['meses']} meses desde tu último "
-                     f"servicio con nosotros. ¿Te gustaría agendar tu próxima limpieza? Con gusto te cotizamos.")
+            texto = ("Hola, buen día! Le saluda CleanTox 💚 Espero se encuentre muy bien. Hace tiempo realizamos "
+                     "su último servicio de limpieza ¿Le gustaría agendar nuevamente? Con gusto le comparto "
+                     "disponibilidad para los próximos días")
             c1, c2 = st.columns(2)
             c1.link_button("WhatsApp", wa(r["tel"], texto), width="stretch")
             if c2.button("Contactado", key=f"rc_{r['tel']}", width="stretch"):
@@ -1670,11 +1672,11 @@ def ficha(event_id: str, usuario: str) -> None:
                 st.warning(md("Pendiente: " + cierre["Tareas pendientes"]))
             link = enlaces.crear_link_comprobante(APP_URL, LINK_SECRET, s.event_id)
             primer = (s.cliente.split() or [""])[0]
-            texto = (f"Hola {primer}, gracias por confiar en CleanTox 💚. Aquí está el comprobante de tu "
+            texto = (f"Hola {primer}, gracias por confiar en CleanTox 💚. Aquí está el comprobante de su "
                      f"servicio del {fecha_servicio(s):%d/%m/%Y}: {link}")
             if cierre.get("Satisfacción") == CARAS[0]:
-                texto += (f"\n\n¿Nos ayudas con una reseña? {RESENAS_URL}\nComo agradecimiento tienes 10% de "
-                          f"descuento en tu próximo servicio (aplican restricciones).")
+                texto += (f"\n\n¿Nos ayudaría con una reseña? {RESENAS_URL}\nComo agradecimiento tiene 10% de "
+                          f"descuento en su próximo servicio (aplican restricciones).")
             st.link_button("📄 Mandar comprobante por WhatsApp", wa(s.telefono, texto), width="stretch")
             st.code(texto, language=None, wrap_lines=True)
 
@@ -1824,9 +1826,9 @@ def vista_cobranza(usuario: str) -> None:
                                f"o **{pesos(calculos.cobrar(c['saldo'], 'Transferencia'))}** por transferencia."))
                 if c["telefono"]:
                     primer = (c["cliente"].split() or [""])[0]
-                    texto = (f"Hola {primer}, te escribimos de CleanTox 💚. Según nuestro registro queda pendiente "
-                             f"{pesos(calculos.cobrar(c['saldo'], 'Transferencia'))} (IVA incluido) de tu servicio. "
-                             f"¿Nos ayudas a confirmar tu pago? ¡Gracias!")
+                    texto = (f"Hola {primer}, le escribimos de CleanTox 💚. Según nuestro registro queda pendiente "
+                             f"{pesos(calculos.cobrar(c['saldo'], 'Transferencia'))} (IVA incluido) de su servicio. "
+                             f"¿Nos podría ayudar a confirmar su pago? ¡Muchas gracias!")
                     st.link_button("Recordar pago por WhatsApp", wa(c["telefono"], texto))
             with st.form(f"cobro_{i}"):
                 st.markdown("**Registrar un cobro que ya entró** (banco, WhatsApp, efectivo en oficina)")
@@ -2056,14 +2058,29 @@ def agregar_ticket_despues(x: dict, clave: str) -> None:
         st.rerun()
 
 
+def proveedores_sin_factura() -> list[str]:
+    nombres = [f.get("Nombre", "").strip() for f in tabla("Proveedores sin factura") if f.get("Nombre", "").strip()]
+    return nombres or ["Lilach", "Mijal"]
+
+
+def proveedor_sin_factura(concepto: str) -> bool:
+    c = cobranza._sin_acentos(concepto).lower()
+    return any(cobranza._sin_acentos(n).lower() in c for n in proveedores_sin_factura())
+
+
+def fin_de_mes(d: date) -> date:
+    return (d.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+
+
 def guardar_gasto(quien: str, fecha: date, concepto: str, categoria: str, monto: float, metodo: str,
-                  camioneta: str, foto, notas: str = "") -> None:
+                  camioneta: str, foto, notas: str = "", sin_factura: bool = False) -> None:
     gg = google()
     ticket = subir_ticket(foto, fecha, quien, concepto) if foto is not None else ""
+    factura = g.FACT_NO if (sin_factura or proveedor_sin_factura(concepto)) else g.FACT_PENDIENTE
     gg.agregar(SHEET_ID, "Gastos", {
         "Fecha": fecha.isoformat(), "Registró": quien, "Concepto": concepto, "Categoría": categoria,
         "Monto": round(monto, 2), "Método": metodo, "Camioneta": camioneta, "Ticket": ticket,
-        "Estado": g.GASTO_PENDIENTE if ticket else g.GASTO_SIN_TICKET, "Notas": notas})
+        "Estado": g.GASTO_PENDIENTE if ticket else g.GASTO_SIN_TICKET, "Notas": notas, "Factura": factura})
     if monto > LIMITE_GASTO and ticket:
         try:
             gg.enviar_correo(DUENAS, f"🧾 Gasto de {pesos(monto)} por aprobar – {quien}",
@@ -2085,12 +2102,13 @@ def formulario_gasto(quien: str, clave: str) -> None:
         metodo = c4.selectbox("Cómo se pagó", ["Efectivo", "Tarjeta de la empresa", "Transferencia"])
         camioneta = st.selectbox("Camioneta (si aplica)", ["—"] + CAMIONETAS)
         foto = st.file_uploader("Foto del ticket (si no la tienes ahorita, la subes después)", type=["jpg", "jpeg", "png", "heic", "webp"])
+        sin_fact = st.checkbox("Este proveedor no da factura (Lilach, Mijal…)")
         if st.form_submit_button("Guardar gasto", type="primary", width="stretch"):
             if monto <= 0 or len(concepto.strip()) < 3:
                 st.error("Pon el monto y qué se compró.")
             else:
                 guardar_gasto(quien, fecha, concepto.strip(), categoria, monto, metodo,
-                              "" if camioneta == "—" else camioneta, foto)
+                              "" if camioneta == "—" else camioneta, foto, sin_factura=sin_fact)
                 st.session_state["aviso_gasto"] = ("Gasto guardado ✅" + (
                     " · lo tiene que aprobar Linda o Rosy" if monto > LIMITE_GASTO else "")) if foto is not None \
                     else "Gasto guardado ⚠️ sin ticket: súbelo abajo (📎) cuando lo tengas. Sin ticket no se aprueba."
@@ -2123,6 +2141,50 @@ def copiar_a_caja(x: dict) -> str:
         return f"Copiado a Gastos 2026 ({pestana.strip()}, fila {n})"
     except Exception as e:                              # nunca bloquear la aprobación
         return f"⚠️ No se copió a Gastos 2026 ({type(e).__name__})"
+
+
+def por_facturar(gastos: list[dict]) -> list[dict]:
+    return [x for x in gastos if x.get("Factura") == g.FACT_PENDIENTE and x.get("Estado") != g.GASTO_RECHAZADO]
+
+
+def seccion_por_facturar(usuario: str, gastos: list[dict]) -> None:
+    pend = por_facturar(gastos)
+    if not pend:
+        return
+    hoy_ = hoy()
+    urgentes = [x for x in pend if str(x.get("Fecha", ""))[:7] == hoy_.strftime("%Y-%m")
+                and (fin_de_mes(hoy_) - hoy_).days <= 5]
+    vencidos = [x for x in pend if str(x.get("Fecha", ""))[:7] < hoy_.strftime("%Y-%m")]
+    titulo = f"🧾 Tickets por facturar ({len(pend)}) · {pesos0(sum(g.numero(x.get('Monto')) for x in pend))}"
+    with st.expander(titulo, expanded=bool(urgentes or vencidos)):
+        if urgentes:
+            st.warning(f"Faltan {(fin_de_mes(hoy_) - hoy_).days} días para que cierre el mes: muchos comercios ya no "
+                       "facturan tickets de un mes anterior.")
+        if vencidos:
+            st.error(f"{len(vencidos)} tickets son de meses anteriores: revisa si el comercio todavía los factura.")
+        st.caption("Factúralos en el portal de cada comercio (o pásale las fotos a Claude para que te ayude). "
+                   "Cuando llegue la factura, márcala aquí con su folio fiscal. Si el comercio no factura, "
+                   "márcalo como 'Sin factura'.")
+        carpeta = google().carpeta(hoy_.strftime("%Y-%m"), google().carpeta("TICKETS GASTOS"))
+        st.link_button("📂 Carpeta con los tickets del mes", f"https://drive.google.com/drive/folders/{carpeta}")
+        for x in sorted(pend, key=lambda x: str(x.get("Fecha"))):
+            with st.container(border=True):
+                st.markdown(md(f"**{pesos0(g.numero(x.get('Monto')))}** · {x.get('Concepto')} · {x.get('Fecha')} "
+                               f"· {x.get('Método')} · {x.get('Registró')}"))
+                a, b, c = st.columns([2, 1, 1])
+                if x.get("Ticket"):
+                    a.link_button("Ver ticket", x["Ticket"])
+                else:
+                    a.caption("📎 falta foto")
+                folio = a.text_input("Folio fiscal (UUID)", key=f"uuid_{x['ID']}", label_visibility="collapsed",
+                                     placeholder="Folio fiscal (opcional)")
+                if b.button("✅ Facturado", key=f"fac_{x['ID']}", width="stretch"):
+                    google().actualizar(SHEET_ID, "Gastos", x["_fila"],
+                                        {"Factura": g.FACT_HECHA, "Folio fiscal": folio.strip()})
+                    refrescar(); st.rerun()
+                if c.button("Sin factura", key=f"nof_{x['ID']}", width="stretch"):
+                    google().actualizar(SHEET_ID, "Gastos", x["_fila"], {"Factura": g.FACT_NO})
+                    refrescar(); st.rerun()
 
 
 def puede_aprobar_gasto(usuario: str, gasto: dict) -> bool:
@@ -2179,6 +2241,9 @@ def vista_gastos(usuario: str) -> None:
                 st.markdown(md(f"**{pesos(g.numero(x.get('Monto')))}** · {x.get('Concepto')} · {x.get('Registró')} "
                                f"· {x.get('Fecha')}"))
                 agregar_ticket_despues(x, "of")
+
+    if rol(usuario) in ("dueña", "administración"):
+        seccion_por_facturar(usuario, gastos)
 
     with st.expander("➕ Registrar un gasto", expanded=not pend):
         formulario_gasto(usuario, "oficina")

@@ -113,6 +113,16 @@ def armar(tablas: dict, ahora: datetime, rol: str) -> list[dict]:
                 + (f" → {ligado.split(' · ')[0]}" if ligado else " · sin identificar"),
                 "", not ligado)
 
+    if rol in ("dueña", "administración"):
+        fin = (ahora.date().replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        faltan = (fin - ahora.date()).days
+        pend = [g for g in tablas.get("Gastos", []) if g.get("Factura") == "Por facturar"
+                and g.get("Estado") != "Rechazado"]
+        if pend and faltan <= 5:
+            total = sum(_num(g.get("Monto")) for g in pend)
+            add(ahora.replace(hour=8, minute=0, second=0, microsecond=0), "🧾",
+                f"{len(pend)} tickets por facturar ({_p(total)}) · el mes cierra en {faltan} días", "", True)
+
     out.sort(key=lambda x: x["cuando"], reverse=True)
     return out[:150]
 

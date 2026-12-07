@@ -57,8 +57,12 @@ TABLAS = {
                         "Fuente", "Registró", "Notas"],
     "Novedades vistas": ["Usuario", "Visto hasta"],
     "Gastos": ["ID", "Registrado", "Fecha", "Registró", "Concepto", "Categoría", "Monto", "Método",
-               "Camioneta", "Ticket", "Estado", "Aprobó", "Fecha aprobación", "Notas"],
+               "Camioneta", "Ticket", "Estado", "Aprobó", "Fecha aprobación", "Notas", "Factura", "Folio fiscal"],
+    "Proveedores sin factura": ["Nombre", "Notas"],
 }
+FACT_PENDIENTE = "Por facturar"
+FACT_HECHA = "Facturado"
+FACT_NO = "Sin factura"
 GASTO_PENDIENTE = "Por aprobar"
 GASTO_SIN_TICKET = "Falta ticket"
 GASTO_APROBADO = "Aprobado"
