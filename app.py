@@ -36,9 +36,17 @@ from parser_servicios import es_servicio, parsear_evento
 TZ = ZoneInfo("America/Mexico_City")
 st.set_page_config(page_title="CleanTox · Servicios", page_icon="icono.png", layout="wide")
 st.markdown(
-    "<style>[data-testid='stToolbar'],[data-testid='stDecoration'],.stAppDeployButton,"
-    "[data-testid='stMainMenu']{display:none!important}"
-    "[data-testid='stHeader']{height:0;background:transparent}"
+    "<style>[data-testid='stDecoration'],.stAppDeployButton,[data-testid='stMainMenu'],"
+    "[data-testid='stToolbarActions']{display:none!important}"
+    "[data-testid='stHeader']{height:0;background:transparent;pointer-events:none}"
+    "[data-testid='stHeader'] button,[data-testid='stHeader'] a{pointer-events:auto}"
+    # botón para abrir el menú lateral: visible y con la palabra Menú
+    "[data-testid='stExpandSidebarButton']{background:#fff!important;border:1px solid #d0d5d9!important;"
+    "border-radius:10px!important;box-shadow:0 1px 4px rgba(0,0,0,.12);margin:8px 0 0 8px;height:42px;"
+    "width:auto!important;padding:0 14px!important}"
+    "[data-testid='stExpandSidebarButton'] > *{display:none!important}"
+    "[data-testid='stExpandSidebarButton']::after{content:'☰  Menú';font:600 15px sans-serif;color:#202124;"
+    "white-space:pre}"
     ".block-container,[data-testid='stMainBlockContainer']{padding-top:1rem!important}</style>",
     unsafe_allow_html=True,
 )
@@ -971,31 +979,41 @@ def estado_chip(s, ec: dict, retraso: bool, sabado: bool) -> tuple[str, str]:
     return "pend", "Falta " + pesos0(ec["pendiente"])
 
 
-def _cambiar_pantalla(pantallas: dict, clave: str, vista_actual) -> None:
-    """Se ejecuta en el mismo toque (antes de redibujar), así el cambio de pantalla no se pierde."""
-    elegida = st.session_state.get(clave)
-    destino = pantallas.get(elegida) if elegida else vista_actual
-    if destino:
-        st.query_params["vista"] = destino
-    else:
-        st.query_params.pop("vista", None)
-    st.query_params.pop("ver", None)
-
-
 def vista_oficina() -> None:
     usuario = usuario_oficina()
     qp = st.query_params
     mi_rol = rol(usuario)
     pantallas = PANTALLAS[mi_rol]
 
+    nuevas = 0
+    if mi_rol != "operaciones":
+        nuevas = contar_novedades(usuario)
+        pantallas = {**pantallas, "🔔 Novedades": "novedades"}
+    vista = qp.get("vista")
+    if vista not in pantallas.values():          # pantalla que su rol no ve -> agenda
+        vista = None
+
+    # En el celular el menú lateral se abre con "☰ Menú" (arriba a la izquierda); hay que dejarle espacio
+    st.markdown("<style>@media (max-width:768px){.block-container,[data-testid='stMainBlockContainer']"
+                "{padding-top:4rem!important}}</style>", unsafe_allow_html=True)
+    if st.session_state.pop("_cerrar_menu", False):     # en el celular, cerrar el menú tras elegir pantalla
+        n = st.session_state["_n_menu"] = st.session_state.get("_n_menu", 0) + 1   # distinto cada vez
+        js = ("if(window.innerWidth<=768){const b=document.querySelector(\"[data-testid='stSidebarCollapseButton'] "
+              "button\")||document.querySelector(\"[data-testid='stSidebarCollapseButton']\");if(b)b.click();}")
+        st.html(f"<script>/*{n}*/" + js + "</script>", unsafe_allow_javascript=True)
+
     with st.sidebar:
         st.image("logo.png", width=150)
         st.caption(f"{usuario} · {mi_rol}")
         if MODO_LOCAL:
             st.selectbox("Probar como", list(PANTALLAS), key="rol_prueba")
-        for nombre, vista in pantallas.items():
-            if st.button(nombre, width="stretch", key=f"side_{nombre}"):
-                ir(vista=vista, ver=None)
+        for nombre, v in pantallas.items():
+            etiqueta = f"{nombre} ({nuevas})" if v == "novedades" and nuevas else nombre
+            activa = v == vista
+            if st.button(etiqueta, width="stretch", key=f"side_{v}",
+                         type="primary" if activa and not qp.get("ver") else "secondary"):
+                st.session_state["_cerrar_menu"] = True
+                ir(vista=v, ver=None)
         st.divider()
         if st.button("🔄 Recargar datos", width="stretch"):
             st.cache_data.clear()
@@ -1014,21 +1032,7 @@ def vista_oficina() -> None:
         if not MODO_LOCAL and st.button("Cerrar sesión", width="stretch"):
             st.logout()
 
-    nuevas = 0
-    if mi_rol != "operaciones":
-        nuevas = contar_novedades(usuario)
-        pantallas = {**pantallas, "🔔": "novedades"}     # etiqueta fija: si cambia, el menú pierde el toque
-
-    vista = qp.get("vista")
-    if vista not in pantallas.values():          # pantalla que su rol no ve -> agenda
-        vista = None
-
-    # Navegación visible arriba (en el celular el menú lateral casi no se ve)
     if not qp.get("ver"):
-        actual = next((k for k, v in pantallas.items() if v == vista), "📅 Agenda")
-        st.segmented_control("Pantalla", list(pantallas), default=actual, key=f"nav_{vista or 'agenda'}",
-                             label_visibility="collapsed", width="stretch",
-                             on_change=_cambiar_pantalla, args=(pantallas, f"nav_{vista or 'agenda'}", vista))
         if nuevas and vista != "novedades":
             if st.button(f"🔔 Tienes {nuevas} novedad{'es' if nuevas != 1 else ''} sin ver", type="tertiary"):
                 ir(vista="novedades", ver=None)
