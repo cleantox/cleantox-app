@@ -204,9 +204,15 @@ def candidatos(m: dict, servicios: list, pendiente_de) -> tuple[list, list]:
     return por_nombre, por_monto
 
 
-def es_el_anticipo(s, monto: float, pagos_s: list[dict]) -> bool:
-    """El depósito es el anticipo que ya está anotado en el calendario (no hay que sumarlo otra vez)."""
-    return bool(s.anticipo) and abs(float(s.anticipo) - monto) <= 1 and not pagos_s
+def es_el_anticipo(s, monto: float, pagos_s: list[dict], anticipo_ya_ligado: bool = False) -> bool:
+    """El depósito es el anticipo que ya está anotado en el calendario (no hay que sumarlo otra vez).
+    Antes exigía que el servicio no tuviera pagos; pero si el coordinador ya reportó la liquidación,
+    el depósito del anticipo se sumaba como pago nuevo (doble). Ahora basta con que el monto sea el del
+    anticipo, que ningún pago de la app tenga ese mismo monto y que no se haya ligado ya otro depósito
+    como anticipo de este servicio."""
+    if not s.anticipo or abs(float(s.anticipo) - monto) > 1 or anticipo_ya_ligado:
+        return False
+    return not any(abs(_num(p.get("Monto", p.get("Monto liquidación"))) - monto) <= 1 for p in pagos_s)
 
 
 def aplicar_depositos(gg, sheet_id: str, servicios: list, hoy: date) -> int:
@@ -221,6 +227,14 @@ def aplicar_depositos(gg, sheet_id: str, servicios: list, hoy: date) -> int:
     def pagos_de(s):
         return [p for p in pagos if p.get("Event ID") == s.event_id and p.get("Estado") != "Rechazado"]
 
+    ligados = {str(m.get(COL_CLIENTE, "")) for m in movs if "· anticipo" in str(m.get(COL_CLIENTE, ""))}
+
+    def ant_ligado(s):
+        if not _fecha_s(s):
+            return False
+        f = _fecha_s(s).isoformat()
+        return any(x.startswith(f"{s.cliente} · {f} · anticipo") for x in ligados)
+
     def pendiente_de(s):
         ec = calculos.estado_cuenta(s, pagos_de(s), [e for e in extras if e.get("Event ID") == s.event_id])
         return None if ec["nada_hoy"] else ec["pendiente"]
@@ -229,18 +243,20 @@ def aplicar_depositos(gg, sheet_id: str, servicios: list, hoy: date) -> int:
     for m in depositos_libres(movs, hoy):
         monto = _num(m.get("Importe"))
         por_nombre, _ = candidatos(m, servicios, pendiente_de)
-        con_saldo = [s for s in por_nombre if (pendiente_de(s) or 0) > 0 or es_el_anticipo(s, monto, pagos_de(s))]
+        con_saldo = [s for s in por_nombre if (pendiente_de(s) or 0) > 0
+                     or es_el_anticipo(s, monto, pagos_de(s), ant_ligado(s))]
         if len(con_saldo) > 1:     # varios servicios del mismo cliente: el que cuadre con el monto
             exactos = [s for s in con_saldo if abs(calculos.cobrar(pendiente_de(s) or 0, "Transferencia") - monto) <= 1
-                       or es_el_anticipo(s, monto, pagos_de(s))]
+                       or es_el_anticipo(s, monto, pagos_de(s), ant_ligado(s))]
             con_saldo = exactos if len(exactos) == 1 else []
         if len(con_saldo) != 1:
             continue
         s = con_saldo[0]
         f = _fecha_s(s).isoformat()
-        if es_el_anticipo(s, monto, pagos_de(s)):
-            gg.actualizar(sheet_id, HOJA_MOV, m["_fila"], {
-                COL_CLIENTE: f"{s.cliente} · {f} · anticipo (ya estaba en el calendario)", "Estado": "Conciliado"})
+        if es_el_anticipo(s, monto, pagos_de(s), ant_ligado(s)):
+            etiqueta = f"{s.cliente} · {f} · anticipo (ya estaba en el calendario)"
+            gg.actualizar(sheet_id, HOJA_MOV, m["_fila"], {COL_CLIENTE: etiqueta, "Estado": "Conciliado"})
+            ligados.add(etiqueta)
             n += 1
             continue
         pid = gg.agregar_pago(sheet_id, fecha_servicio=f, event_id=s.event_id, cliente=s.cliente,

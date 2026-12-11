@@ -150,7 +150,7 @@ def metodo_de(texto: str) -> str:
     t = texto.lower()
     if re.search(r"\befe(ctivo)?\b|cash", t):
         return "Efectivo"
-    if re.search(r"terminal|clip|tarjeta", t):
+    if re.search(r"terminal|clip|tarjeta|\btc\b|\btd\b", t):
         return "Terminal"
     if re.search(r"transf|spei|dep[oó]sito|banbaj|bankaol|bancaria", t):
         return "Transferencia"
@@ -293,6 +293,16 @@ def parsear_evento(evento: dict, calendario: str = "") -> Servicio:
             s.anticipo += montos[0]
             s.anticipo_metodo = metodo_de(linea) or s.anticipo_metodo
             continue
+
+        # "$841.00 transferencia" / "$500 efectivo": es un pago ya recibido (anticipo), no un concepto
+        if montos and metodo_de(linea) and not re.search(r"c/u|\bm2\b|m²|\biva\b", linea, re.I):
+            resto = re.sub(MONEY_RE, "", linea)
+            resto = re.sub(r"(?i)\$|\bmxn\b|pag[oó]|pagado|por|en|v[ií]a|transferencia|transf\.?|spei|efectivo|"
+                           r"efe|terminal|clip|tarjeta|dep[oó]sito|banbaj[ií]o|bankaool?|[-–:.,()]", " ", resto)
+            if len(resto.strip()) <= 3:
+                s.anticipo += montos[0]
+                s.anticipo_metodo = metodo_de(linea) or s.anticipo_metodo
+                continue
 
         desc = DESCUENTO_RE.search(linea)
         if desc:
