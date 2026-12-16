@@ -6,6 +6,8 @@ Tareas automáticas (las corre GitHub Actions, sin que nadie abra la app):
     python tareas.py nomina     -> copia "Nomina 2026" a la pestaña Nómina de Central (también cada hora)
     python tareas.py conciliar  -> confirma pagos por transferencia contra los depósitos de BanBajío
                                    (también corre en cada vuelta de "retrasos")
+    python tareas.py almacen    -> manda a almacén los servicios de hoy y mañana y trae sus compras a Gastos
+                                   (también cada hora dentro de "retrasos"; sin ALMACEN_API_KEY no hace nada)
 
 Lee la configuración del secreto STREAMLIT_SECRETS (el mismo texto que está en Streamlit).
 """
@@ -18,6 +20,7 @@ import tomllib
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import almacen
 import conciliacion
 import google_api as g
 import negocio
@@ -33,6 +36,26 @@ def config() -> dict:
         return tomllib.loads(texto)
     with open(".streamlit/secrets.toml", "rb") as f:
         return tomllib.load(f)
+
+
+def sincronizar_almacen(c: dict, gg, sheet: str, cal: str, ahora: datetime) -> None:
+    """Servicios de hoy y mañana -> almacén; compras de almacén -> Gastos. Nunca tumba lo demás.
+    Solo imprime conteos (el repositorio es público: nada de nombres de clientes en los registros)."""
+    alm = almacen.desde_config(lambda k, d=None: c.get(k, d))
+    if not alm.activo:
+        return
+    hoy = ahora.date()
+    try:
+        servicios = negocio.servicios_entre(gg, cal, hoy, hoy + timedelta(days=2))
+        n = almacen.enviar_dias(alm, servicios, gg.leer_tabla(sheet, "Asignaciones"),
+                                [hoy, hoy + timedelta(days=1)], TZ)
+        print("Servicios mandados a almacén:", n)
+    except Exception as e:
+        print("Almacén (servicios) falló:", type(e).__name__)
+    try:
+        print("Compras de almacén:", almacen.importar_compras(alm, gg, sheet, hoy, g))
+    except Exception as e:
+        print("Almacén (compras) falló:", type(e).__name__)
 
 
 def main(modo: str) -> None:
@@ -68,6 +91,10 @@ def main(modo: str) -> None:
                 print("Renglones de nómina:", nomina.actualizar(gg, c.get("NOMINA_SHEET_ID", NOMINA_ID), sheet))
             except Exception as e:
                 print("Nómina falló:", type(e).__name__)
+            sincronizar_almacen(c, gg, sheet, cal, ahora)
+
+    elif modo == "almacen":
+        sincronizar_almacen(c, gg, sheet, cal, ahora)
 
     elif modo == "nomina":
         print("Renglones de nómina:", nomina.actualizar(gg, c.get("NOMINA_SHEET_ID", NOMINA_ID), sheet))
