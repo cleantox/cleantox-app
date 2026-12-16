@@ -8,6 +8,10 @@ Para cada cliente del mes:
 
 - Las recolecciones de tapete no se cobran ese día (la venta va en la entrega).
 - Los eventos de "cobro pendiente" / "PAG" son visitas para cobrar algo anterior: no son venta nueva.
+- Sábado NO se trabaja: un servicio en sábado es uno reagendado sin fecha. No cuenta como venta ni se
+  cobra. Si el cliente ya pagó algo de ese servicio, sale aparte en por_reagendar() como dinero
+  recibido por adelantado (no como "pagó de más"). Al darle fecha nueva, el anticipo se anota en el
+  evento nuevo como siempre y el evento del sábado se borra.
 - "Cobros externos" = dinero que entró fuera de la app (transferencia que llegó directo,
   pagos cargados del FIN2026 de meses anteriores, correcciones de la oficina).
 """
@@ -17,8 +21,13 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import OrderedDict
+from types import SimpleNamespace
+
+from zoneinfo import ZoneInfo
 
 import calculos
+
+TZ = ZoneInfo("America/Mexico_City")
 
 TOLERANCIA = 50.0          # diferencias menores a $50 se consideran al corriente
 
@@ -74,6 +83,10 @@ def _num(v) -> float:
         return 0.0
 
 
+def es_sabado(s) -> bool:
+    return bool(s.inicio) and s.inicio.astimezone(TZ).weekday() == 5
+
+
 def estado(venta: float, cobrado: float, sin_precio: bool) -> str:
     saldo = venta - cobrado
     if sin_precio and cobrado == 0:
@@ -101,6 +114,8 @@ def por_cliente(servicios: list, pagos: list[dict], extras: list[dict], externos
         ext_s = [e for e in extras if e.get("Event ID") == s.event_id]
         pag_s = [p for p in pagos if p.get("Event ID") == s.event_id]
         xt_s = [x for x in externos if x.get("Event ID") == s.event_id]
+        if es_sabado(s):                    # reagendado sin fecha: ni venta ni cobro (ver por_reagendar)
+            continue
         v = venta_de(s, ext_s)
         if v is None:
             g["sin_precio"] = True
@@ -118,6 +133,8 @@ def por_cliente(servicios: list, pagos: list[dict], extras: list[dict], externos
                                else "visita de cobro" if es_cobranza(s) else ""})
     out = []
     for g in grupos.values():
+        if not g["servicios"]:              # solo tenía servicios de sábado sin dinero: no se muestra
+            continue
         g["venta"] = round(g["venta"], 2)
         g["cobrado"] = round(g["cobrado"], 2)
         g["saldo"] = round(g["venta"] - g["cobrado"], 2)
@@ -125,6 +142,23 @@ def por_cliente(servicios: list, pagos: list[dict], extras: list[dict], externos
         out.append(g)
     orden = {"Debe": 0, "Sin precio en calendario": 1, "Pagó de más": 2, "Diferencia de IVA": 3, "Al corriente": 4}
     out.sort(key=lambda g: (orden[g["estado"]], -abs(g["saldo"])))
+    return out
+
+
+def por_reagendar(servicios: list, pagos: list[dict], externos: list[dict]) -> list[dict]:
+    """Servicios en sábado (reagendados sin fecha) por los que ya entró dinero: es dinero por adelantado."""
+    pagos = [p for p in pagos if p.get("Estado") != "Rechazado"]
+    out = []
+    for s in servicios:
+        if not es_sabado(s):
+            continue
+        pag_s = [p for p in pagos if p.get("Event ID") == s.event_id]
+        xt_s = [x for x in externos if x.get("Event ID") == s.event_id]
+        ab = abonado_de(SimpleNamespace(anticipo=0), pag_s, xt_s)
+        anticipo = calculos.abono(s.anticipo, s.anticipo_metodo or "Transferencia") if s.anticipo else 0.0
+        if ab or anticipo:
+            out.append({"cliente": s.cliente, "event_id": s.event_id, "tipo": s.tipo_servicio,
+                        "pagado": round(ab, 2), "anticipo_calendario": round(anticipo, 2)})
     return out
 
 

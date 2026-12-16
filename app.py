@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
+import almacen
 import calculos
 import cobranza
 import conciliacion
@@ -97,6 +98,8 @@ LIMITE_GASTO = float(cfg("LIMITE_GASTO_SIN_DUENA", 600))     # gastos mayores lo
 # Categorías de gasto = las mismas de FIN2026 (pestaña Datos, columna B, la lista de "Campo" en -MES).
 # Se leen de ahí; si FIN2026 no responde, se usa esta copia.
 FIN_SHEET_ID = cfg("FIN_SHEET_ID", "1h9zFaFOba3sh4v2UHvTXALBRuTnJcrFXJAVCEEYlOYo")
+ALMACEN = almacen.desde_config(cfg)          # app de almacén de Mitzi; sin ALMACEN_API_KEY queda apagada
+ALMACEN_APP_URL = cfg("ALMACEN_APP_URL", almacen.URL_APP)
 CATEGORIAS_GASTO = ["Adquisición de equipo", "Carga social", "Contador", "Extraordinarios", "Facturas",
                     "Gastos de oficina", "Gestiones vehículares", "Insumos", "Lavado de tapetes", "Mano de Obra",
                     "Mantenimiento de equipo", "Mkt Digital", "Nómina administrativos", "Nómina directiva",
@@ -1018,6 +1021,7 @@ def vista_oficina() -> None:
         if st.button("🔄 Recargar datos", width="stretch"):
             st.cache_data.clear()
             st.rerun()
+        st.link_button("📦 Almacén", ALMACEN_APP_URL, width="stretch")
         if es_duena(usuario):
             st.link_button("Abrir hoja CleanTox Central", f"https://docs.google.com/spreadsheets/d/{SHEET_ID}",
                            width="stretch")
@@ -1025,6 +1029,24 @@ def vista_oficina() -> None:
                 with st.spinner("Leyendo Nomina 2026…"):
                     n = nomina.actualizar(google(), NOMINA_SHEET_ID, SHEET_ID)
                 st.success(f"Listo: {n} renglones en la pestaña 'Nómina'.")
+            if ALMACEN.activo and st.button("📦 Traer compras de almacén", width="stretch"):
+                try:
+                    with st.spinner("Revisando compras de almacén…"):
+                        r = almacen.importar_compras(ALMACEN, google(), SHEET_ID, hoy(), g)
+                    refrescar()
+                    st.success(f"Gastos nuevos: {r['nuevos']} · ligados a uno que ya estaba: {r['ligar']} · "
+                               f"cancelados: {r['cancelar']}")
+                except almacen.ErrorAlmacen as e:
+                    st.error(str(e))
+            if st.button("🔌 Probar conexión con almacén", width="stretch"):
+                if not ALMACEN.activo:
+                    st.info("Falta poner ALMACEN_API_KEY en los secretos de la app (te la da Mitzi).")
+                else:
+                    try:
+                        ALMACEN.ping()
+                        st.success("✅ Conectada con la app de almacén.")
+                    except almacen.ErrorAlmacen as e:
+                        st.error(str(e))
             if st.button("📊 Actualizar reporte semanal", width="stretch"):
                 with st.spinner("Armando reporte…"):
                     actualizar_reporte()
@@ -1319,6 +1341,9 @@ def vista_plan(usuario: str) -> None:
                     gg.agregar(SHEET_ID, "Asignaciones", datos)
         refrescar()
         st.success("Plan guardado.")
+        aviso = mandar_dia_a_almacen(dia)
+        if aviso:
+            st.caption(aviso)
 
     st.divider()
     st.markdown("#### Mensajes para copiar")
@@ -1616,6 +1641,7 @@ def ficha(event_id: str, usuario: str) -> None:
         if s.link_calendar:
             st.link_button("Abrir en Google Calendar", s.link_calendar, width="stretch")
 
+        seccion_almacen_servicio(s)
     with t2:
         st.markdown(f"**Precio sin IVA:** {pm(s.base)}  \n<small>{md(s.base_fuente)}</small>", unsafe_allow_html=True)
         if ec["extras"] or ec["extras_por_aprobar"]:
@@ -1805,9 +1831,21 @@ def vista_cobranza(usuario: str) -> None:
     if r["de_mas"] or r["sin_precio"]:
         st.caption(f"Cobrado de más que el calendario: {pesos(r['de_mas'])} · "
                    f"Servicios sin precio: {r['sin_precio']} → corrige el precio en el calendario.")
-    faltan = len(servicios) - len(hechos)
+    sabados = [s for s in servicios if cobranza.es_sabado(s)]
+    faltan = len([s for s in servicios if fecha_servicio(s) > hoy() and not cobranza.es_sabado(s)])
     if faltan:
         st.caption(f"Faltan {faltan} servicios por hacer este mes (no cuentan todavía).")
+    adelantado = cobranza.por_reagendar(servicios, tabla("Pagos"), tabla("Cobros externos"))
+    if sabados:
+        st.caption(f"No cuentan {len(sabados)} servicios de sábado (reagendados, ese día no se trabaja).")
+    if adelantado:
+        with st.expander(f"💵 Pagados por adelantado, por reagendar ({len(adelantado)})"):
+            st.caption("Servicios en sábado (sin fecha nueva) por los que el cliente ya pagó. No es pago de más: "
+                       "al darles fecha, anota el anticipo en el evento nuevo y borra el del sábado.")
+            for x in adelantado:
+                partes = [f"pagado {pesos(x['pagado'])}" if x["pagado"] else "",
+                          f"anticipo en calendario {pesos(x['anticipo_calendario'])}" if x["anticipo_calendario"] else ""]
+                st.markdown(md(f"**{x['cliente']}** · {x['tipo']} · " + " · ".join(p for p in partes if p)))
 
     filtro = st.segmented_control("Ver", ["Por revisar", "Todos"], default="Por revisar",
                                   label_visibility="collapsed")
@@ -1958,6 +1996,92 @@ def banco_del_mes(anio: int, mes: int) -> dict:
     return {"entradas": round(entradas, 2), "salidas": round(salidas, 2), "cats": cats}
 
 
+# =================================================================== almacén (app de Mitzi)
+
+@st.cache_data(ttl=600, show_spinner=False)
+def almacen_salidas(desde: date, hasta: date) -> tuple[list[dict], str]:
+    if not ALMACEN.activo:
+        return [], ""
+    try:
+        return ALMACEN.salidas(desde, hasta), ""
+    except almacen.ErrorAlmacen as e:
+        return [], str(e)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def almacen_maquinas(desde: date, hasta: date) -> tuple[list[dict], list[dict], str]:
+    if not ALMACEN.activo:
+        return [], [], ""
+    try:
+        return ALMACEN.maquinas(), ALMACEN.movimientos_maquinas(desde, hasta), ""
+    except almacen.ErrorAlmacen as e:
+        return [], [], str(e)
+
+
+def mandar_dia_a_almacen(dia: date) -> str:
+    if not ALMACEN.activo:
+        return ""
+    try:
+        servicios = [parsear_evento(ev, "Servicios CleanTox") for ev in eventos_dia(dia) if es_servicio(ev)]
+        n = almacen.enviar_dias(ALMACEN, servicios, google().leer_tabla(SHEET_ID, "Asignaciones"), [dia], TZ)
+        return f"📦 Almacén ya tiene los {n} servicios del {dia:%d/%m}."
+    except almacen.ErrorAlmacen as e:
+        return f"⚠️ No se pudo mandar a almacén: {e}"
+
+
+def seccion_almacen_servicio(s) -> None:
+    """En la ficha (oficina): insumos y máquinas que salieron para este servicio."""
+    if not ALMACEN.activo:
+        return
+    d = fecha_servicio(s)
+    movs, err = almacen_salidas(d - timedelta(days=3), d + timedelta(days=3))
+    maqs, mmovs, err2 = almacen_maquinas(d - timedelta(days=3), d + timedelta(days=3))
+    mios, mmios = almacen.de_servicio(movs, s.event_id), almacen.de_servicio(mmovs, s.event_id)
+    with st.expander(f"📦 Insumos y máquinas ({len(mios)} movimientos, {len(mmios)} máquinas)"):
+        if err or err2:
+            st.warning(err or err2)
+        if mios:
+            costo = almacen.costo_por_servicio(mios).get(s.event_id, 0)
+            st.dataframe(pd.DataFrame([{"Tipo": m.get("tipo"), "Insumo": m.get("insumo"),
+                                        "Presentación": m.get("presentacion"), "Cantidad": m.get("cantidad"),
+                                        "Costo": m.get("costo_total")} for m in mios]),
+                         hide_index=True, width="stretch",
+                         column_config={"Costo": st.column_config.NumberColumn(format="$%.2f")})
+            st.caption(f"Costo de insumos del servicio (salidas − devoluciones, sin IVA): {pesos(costo)}")
+        else:
+            st.caption("Almacén no ha registrado insumos para este servicio.")
+        nombre = {m.get("id"): m.get("nombre") for m in maqs}
+        for m in mmios:
+            st.markdown(md(f"🛠️ {nombre.get(m.get('maquina_id'), m.get('maquina_id'))} · {m.get('persona') or ''}"
+                           f" · {'regresó' if m.get('regreso') else '**no ha regresado**'}"))
+
+
+def resumen_almacen(mes: date, servicios: list) -> None:
+    """Resumen de la dueña: costo de insumos del mes y avisos de máquinas."""
+    if not ALMACEN.activo:
+        return
+    fin = (mes.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    movs, err = almacen_salidas(mes, min(fin, hoy()))
+    maqs, mmovs, err2 = almacen_maquinas(hoy() - timedelta(days=30), hoy())
+    avisos = almacen.alertas_maquinas(maqs, mmovs, hoy())
+    with st.expander(f"📦 Insumos y máquinas (almacén){' · ' + str(len(avisos)) + ' avisos' if avisos else ''}"):
+        if err or err2:
+            st.warning(err or err2)
+        r = almacen.resumen_insumos(movs, {s.event_id: dotacion.tipo_base(s.tipo_servicio) for s in servicios})
+        a, b = st.columns(2)
+        a.metric("Insumos usados en servicios", pesos0(r["total"]), f"{len(r['por_servicio'])} servicios",
+                 delta_color="off")
+        b.metric("Merma y salidas sin servicio", pesos0(r["merma"] + r["sin_servicio"]), delta_color="off")
+        if r["por_tipo"]:
+            st.dataframe(pd.DataFrame(r["por_tipo"]), hide_index=True, width="stretch",
+                         column_config={c: st.column_config.NumberColumn(format="$%.0f")
+                                        for c in ("Costo total", "Promedio por servicio")})
+        st.caption("Costo sin IVA de lo que salió de bodega. Es informativo: la compra de esos insumos ya está "
+                   "en Gastos, así que no se resta otra vez del resultado.")
+        for x in avisos:
+            st.warning(x)
+
+
 def vista_resumen(usuario: str) -> None:
     st.subheader("📊 Resumen del mes")
     meses, d = [], hoy().replace(day=1)
@@ -2016,6 +2140,7 @@ def vista_resumen(usuario: str) -> None:
         a, b = st.columns(2)
         a.metric("Por transferencia", pesos0(nom["transfer"]))
         b.metric("En efectivo", pesos0(nom["efectivo"]))
+    resumen_almacen(mes, hechos)
 
 
 # =================================================================== CleanTox Central: gastos
