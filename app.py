@@ -1831,17 +1831,18 @@ def vista_cobranza(usuario: str) -> None:
     if r["de_mas"] or r["sin_precio"]:
         st.caption(f"Cobrado de más que el calendario: {pesos(r['de_mas'])} · "
                    f"Servicios sin precio: {r['sin_precio']} → corrige el precio en el calendario.")
-    sabados = [s for s in servicios if cobranza.es_sabado(s)]
+    sabados = [s for s in servicios if not cobranza.cuenta_como_venta(s)]
     faltan = len([s for s in servicios if fecha_servicio(s) > hoy() and not cobranza.es_sabado(s)])
     if faltan:
         st.caption(f"Faltan {faltan} servicios por hacer este mes (no cuentan todavía).")
     adelantado = cobranza.por_reagendar(servicios, tabla("Pagos"), tabla("Cobros externos"))
     if sabados:
-        st.caption(f"No cuentan {len(sabados)} servicios de sábado (reagendados, ese día no se trabaja).")
+        st.caption(f"No cuentan {len(sabados)} servicios de sábado (reagendados, ese día no se trabaja). "
+                   "Los sábados con anticipo sí cuentan: el anticipo queda como penalización.")
     if adelantado:
         with st.expander(f"💵 Pagados por adelantado, por reagendar ({len(adelantado)})"):
-            st.caption("Servicios en sábado (sin fecha nueva) por los que el cliente ya pagó. No es pago de más: "
-                       "al darles fecha, anota el anticipo en el evento nuevo y borra el del sábado.")
+            st.caption("Pagos ligados a un servicio en sábado (sin fecha nueva). No es pago de más: al darle fecha, "
+                       "anota el pago como anticipo en el evento nuevo y borra el del sábado.")
             for x in adelantado:
                 partes = [f"pagado {pesos(x['pagado'])}" if x["pagado"] else "",
                           f"anticipo en calendario {pesos(x['anticipo_calendario'])}" if x["anticipo_calendario"] else ""]
@@ -2095,7 +2096,7 @@ def vista_resumen(usuario: str) -> None:
                      if es_servicio(ev)]
         caja_del_mes(mes.year, mes.month)
         nomina_del_mes(mes.year, mes.month)
-    servicios = [s for s in servicios if fecha_servicio(s).weekday() != 5]      # sábado = por reagendar
+    servicios = [s for s in servicios if cobranza.cuenta_como_venta(s)]   # sábado = por reagendar (salvo penalización)
     hechos = [s for s in servicios if fecha_servicio(s) <= hoy()]
     cli = cobranza.por_cliente(hechos, tabla("Pagos"), tabla("Extras servicio"), tabla("Cobros externos"))
     r = cobranza.resumen(cli)
