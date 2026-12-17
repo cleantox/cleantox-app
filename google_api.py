@@ -131,6 +131,27 @@ class Google:
         r = self.sheets.spreadsheets().values().get(spreadsheetId=sheet_id, range=rango).execute()
         return r.get("values", [])
 
+    def celdas_con_color(self, sheet_id: str, rangos: list[str]) -> dict[str, list[list[tuple]]]:
+        """Valor y color de fondo de cada celda. Devuelve {pestaña: [[(valor, (r, g, b)), ...], ...]}.
+        Sirve para leer las convenciones de color de FIN2026 (verde = efectivo ya en manos de la dueña)."""
+        r = self.sheets.spreadsheets().get(
+            spreadsheetId=sheet_id, ranges=rangos, includeGridData=True,
+            fields="sheets(properties.title,data(rowData.values(effectiveValue,formattedValue,"
+                   "effectiveFormat.backgroundColor)))").execute()
+        out: dict[str, list[list[tuple]]] = {}
+        for sh in r.get("sheets", []):
+            filas = out.setdefault(sh["properties"]["title"], [])
+            for bloque in sh.get("data", []):
+                for row in bloque.get("rowData", []):
+                    celdas = []
+                    for v in row.get("values", []):
+                        ev = v.get("effectiveValue", {})
+                        val = ev.get("numberValue", ev.get("stringValue", v.get("formattedValue", "")))
+                        bg = v.get("effectiveFormat", {}).get("backgroundColor", {})
+                        celdas.append((val, tuple(round(bg.get(k, 0), 2) for k in ("red", "green", "blue"))))
+                    filas.append(celdas)
+        return out
+
     def pestanas(self, sheet_id: str) -> set:
         if sheet_id not in self._pestanas:
             meta = self.sheets.spreadsheets().get(

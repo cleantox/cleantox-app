@@ -27,6 +27,7 @@ import nomina
 import novedades
 import dotacion
 import enlaces
+import global2026
 import google_api as g
 import negocio
 from agenda import agenda_semanal
@@ -918,8 +919,8 @@ def es_duena(usuario: str) -> bool:
 
 # Pantallas que ve cada rol (orden = orden en el menú)
 PANTALLAS = {
-    "dueña": {"📅 Agenda": None, "📊 Resumen": "resumen", "🚐 Plan": "plan", "💰 Cobranza": "cobranza",
-              "🧾 Gastos": "gastos", "📞 Recompra": "recompra"},
+    "dueña": {"📅 Agenda": None, "📊 Resumen": "resumen", "🌐 Global 2026": "global", "🚐 Plan": "plan",
+              "💰 Cobranza": "cobranza", "🧾 Gastos": "gastos", "📞 Recompra": "recompra"},
     # Sin encargado de operaciones (Ian ya no está), administración también arma el plan de mañana.
     "administración": {"📅 Agenda": None, "🚐 Plan de mañana": "plan", "💰 Cobranza": "cobranza",
                        "🧾 Gastos": "gastos", "📞 Recompra": "recompra"},
@@ -1069,6 +1070,8 @@ def vista_oficina() -> None:
         vista_cobranza(usuario)
     elif vista == "novedades":
         vista_novedades(usuario)
+    elif vista == "global" and es_duena(usuario):
+        vista_global(usuario)
     elif vista == "resumen" and es_duena(usuario):
         vista_resumen(usuario)
     elif vista == "gastos":
@@ -1997,6 +2000,79 @@ def banco_del_mes(anio: int, mes: int) -> dict:
     return {"entradas": round(entradas, 2), "salidas": round(salidas, 2), "cats": cats}
 
 
+# =================================================================== Global 2026 (efectivo y banco del año)
+
+def cargos_banco_mes(anio: int, mes: int) -> float:
+    """Todos los cargos BanBajío del mes (incluye nómina por transferencia y retiros de socias)."""
+    movs = tabla(conciliacion.HOJA_MOV) if conciliacion.HOJA_MOV in google().pestanas(SHEET_ID) else []
+    total = 0.0
+    for m in movs:
+        f = conciliacion._fecha_mov(m.get("Fecha"))
+        if f and (f.year, f.month) == (anio, mes) and m.get("Tipo") == "Cargo":
+            total += abs(g.numero(m.get("Importe")))
+    return round(total, 2)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def datos_global(anio: int, mes_actual: int, _dia: str) -> dict:
+    def gastos_corriente(n: int) -> dict:
+        caja, _ = caja_del_mes(anio, n)
+        nom = nomina_del_mes(anio, n)
+        return {"efectivo": round(caja + nom["efectivo"], 2), "banbajio": cargos_banco_mes(anio, n),
+                "bankaool": 0.0, "detalle": {"caja": caja, "nomina_efectivo": nom["efectivo"],
+                                             "semanas": nom["semanas"]}}
+    detalle = {}
+
+    def gc(n: int) -> dict:
+        d = gastos_corriente(n)
+        detalle[n] = d.pop("detalle")
+        return d
+    r = global2026.leer(google(), FIN_SHEET_ID, mes_actual, gc)
+    r["detalle_corriente"] = detalle
+    r["calculado"] = datetime.now(TZ).strftime("%d/%m/%Y %H:%M")
+    return r
+
+
+def vista_global(usuario: str) -> None:
+    st.subheader("🌐 Global 2026")
+    a, b = st.columns([3, 1])
+    a.caption("Cuánto hay en efectivo y en BanBajío con todo el año: saldo inicial + ingresos − gastos.")
+    if b.button("🔄 Actualizar ahora", width="stretch"):
+        datos_global.clear()
+        caja_del_mes.clear()
+        nomina_del_mes.clear()
+        refrescar()
+    try:
+        with st.spinner("Sumando ingresos y gastos de todo el año…"):
+            r = datos_global(hoy().year, hoy().month, hoy().isoformat())
+    except Exception as e:
+        st.error(f"No se pudo leer FIN2026 ({type(e).__name__}). Intenta de nuevo con 🔄.")
+        return
+    c1, c2 = st.columns(2)
+    c1.metric("💵 Efectivo", pesos0(r["efectivo"]))
+    c2.metric("🏦 BanBajío", pesos0(r["banbajio"]))
+    c1, c2, c3 = st.columns(3)
+    c1.metric("En tus manos (verde/morado)", pesos0(r["efectivo_en_manos"]))
+    c2.metric("Lo tiene Evelyn (rojo)", pesos0(r["efectivo_evelyn"]))
+    c3.metric("Cobrado sin confirmar (sin color)", pesos0(r["efectivo_sin_confirmar"]))
+    st.caption(f"Saldo inicial 1-ene-2026: efectivo {pesos(global2026.SALDO_INICIAL['efectivo'])} · BanBajío "
+               f"{pesos(global2026.SALDO_INICIAL['banbajio'])}. Calculado {r['calculado']}. "
+               "Es un cálculo con FIN2026: compáralo con el estado de cuenta y con el conteo de caja.")
+    for n, d in r.get("detalle_corriente", {}).items():
+        st.info(f"**{global2026.MESES[n - 1].capitalize()} (en curso):** su pestaña −{global2026.MESES[n - 1]} "
+                f"todavía está vacía, así que los gastos son estimados: efectivo = Gastos 2026 "
+                f"{pesos(d['caja'])} + nómina en efectivo {pesos(d['nomina_efectivo'])} ({d['semanas']} semanas); "
+                "BanBajío = todos los cargos del banco del mes (incluye nómina por transferencia y retiros).")
+    cols = ["Ingresos efectivo", "Regreso Kibrit", "Gastos efectivo", "Queda efectivo", "Ingresos BanBajío",
+            "Gastos BanBajío", "Queda BanBajío", "Efectivo acumulado", "BanBajío acumulado"]
+    st.dataframe(pd.DataFrame(r["filas"]), hide_index=True, width="stretch",
+                 column_config={c: st.column_config.NumberColumn(format="$%.0f") for c in cols})
+    st.caption("Regreso Kibrit = transferencias de BanBajío por facturas (Campo \"Facturas\" en −MES) que regresan "
+               "en efectivo: salen del banco y entran al efectivo. La comisión (columna Bankaool) se resta del efectivo. "
+               "En el mes en curso, si ya hiciste una transferencia a Kibrit, el efectivo que regresa se verá hasta que "
+               "llenes −MES.")
+
+
 # =================================================================== almacén (app de Mitzi)
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -2317,6 +2393,60 @@ def seccion_por_facturar(usuario: str, gastos: list[dict]) -> None:
                     refrescar(); st.rerun()
 
 
+def cambiar_categoria_gasto(x: dict, nueva: str, usuario: str) -> str:
+    """Cambia la categoría en Central y, si el gasto se copió a Gastos 2026 (efectivo), también ahí.
+    Antes de tocar Gastos 2026 comprueba que ese renglón sea el mismo gasto (mismo monto)."""
+    anterior = x.get("Categoría") or "sin categoría"
+    cuando = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
+    aviso = "Categoría cambiada en la app."
+    m = re.search(r"Copiado a Gastos 2026 \((.+?), fila (\d+)\)", str(x.get("Notas", "")))
+    if m:
+        pestana, n = m.group(1), int(m.group(2))
+        try:
+            gg = google()
+            real = next((p for p in gg.pestanas(GASTOS_SHEET_ID) if p.strip().upper() == pestana.strip().upper()), None)
+            fila = (gg.valores(GASTOS_SHEET_ID, f"'{real}'!A{n}:E{n}") or [[]])[0] if real else []
+            if real and len(fila) >= 5 and abs(g.numero(fila[4]) - g.numero(x.get("Monto"))) <= 1:
+                gg.escribir_fila(GASTOS_SHEET_ID, f"'{real}'!C{n}:C{n}", [nueva])
+                aviso += f" También en Gastos 2026 ({pestana}, fila {n})."
+            else:
+                aviso += (f" ⚠️ En Gastos 2026 ({pestana}, fila {n}) el renglón ya no coincide con este gasto: "
+                          "cámbiala ahí a mano.")
+        except Exception as e:
+            aviso += f" ⚠️ No se pudo cambiar en Gastos 2026 ({type(e).__name__}): cámbiala ahí a mano."
+    nota = str(x.get("Notas", ""))
+    nota = (nota + " · " if nota else "") + f"Categoría: {anterior} → {nueva} ({usuario.split('@')[0]}, {cuando})"
+    google().actualizar(SHEET_ID, "Gastos", x["_fila"], {"Categoría": nueva, "Notas": nota})
+    return aviso
+
+
+def seccion_cambiar_categoria(gastos: list[dict], usuario: str) -> None:
+    """Solo dueñas: cambiar la categoría de cualquier gasto no rechazado (aprobado o no)."""
+    vivos = sorted([x for x in gastos if x.get("Estado") != g.GASTO_RECHAZADO and x.get("ID")],
+                   key=lambda x: str(x.get("Fecha", "")), reverse=True)[:300]
+    if not vivos:
+        return
+    with st.expander("✏️ Cambiar la categoría de un gasto"):
+        busca = st.text_input("Buscar", key="cat_buscar", placeholder="Concepto, persona o monto")
+        if busca.strip():
+            b = busca.strip().lower()
+            vivos = [x for x in vivos if b in f"{x.get('Concepto')} {x.get('Registró')} {x.get('Monto')}".lower()]
+        if not vivos:
+            st.caption("No hay gastos con esa búsqueda.")
+            return
+        etiqueta = {x["ID"]: f"{x.get('Fecha')} · {pesos(g.numero(x.get('Monto')))} · {x.get('Concepto')} · "
+                             f"{x.get('Categoría') or 'sin categoría'} · {x.get('Estado')}" for x in vivos}
+        gid = st.selectbox("Gasto", list(etiqueta), format_func=lambda i: etiqueta[i], key="cat_gasto")
+        x = next(v for v in vivos if v["ID"] == gid)
+        cats = categorias_gasto()
+        actual = x.get("Categoría")
+        nueva = st.selectbox("Nueva categoría", cats, index=cats.index(actual) if actual in cats else 0,
+                             key=f"cat_nueva_{gid}")
+        if st.button("Guardar categoría", key=f"cat_ok_{gid}", type="primary", disabled=nueva == actual):
+            st.session_state["aviso_gasto"] = cambiar_categoria_gasto(x, nueva, usuario)
+            refrescar(); st.rerun()
+
+
 def puede_aprobar_gasto(usuario: str, gasto: dict) -> bool:
     r = rol(usuario)
     if r == "dueña":
@@ -2374,6 +2504,8 @@ def vista_gastos(usuario: str) -> None:
 
     if rol(usuario) in ("dueña", "administración"):
         seccion_por_facturar(usuario, gastos)
+    if rol(usuario) == "dueña":
+        seccion_cambiar_categoria(gastos, usuario)
 
     with st.expander("➕ Registrar un gasto", expanded=not pend):
         formulario_gasto(usuario, "oficina")

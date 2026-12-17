@@ -36,7 +36,9 @@ def semanas_de_pestana(filas: list[list], mes: str) -> list[dict]:
     if enc_i is None:
         return []
     enc = [_norm(c) for c in filas[enc_i]]
-    totales = [j for j, c in enumerate(enc) if c == "total nomina"]
+    # "Total Nomina" (o solo "Total", como en la 1ª semana de diciembre) seguido de "Menos %"
+    totales = [j for j, c in enumerate(enc)
+               if c in ("total nomina", "total") and j + 1 < len(enc) and enc[j + 1].startswith("menos")]
     out = []
     for t in totales:
         if t < 12:
