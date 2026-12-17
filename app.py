@@ -2002,6 +2002,28 @@ def banco_del_mes(anio: int, mes: int) -> dict:
 
 # =================================================================== Global 2026 (efectivo y banco del año)
 
+def movimientos_sin_leer(anio: int, mes: int) -> int:
+    """Avisos del banco de ese mes que el lector no pudo leer (no tienen importe)."""
+    movs = tabla(conciliacion.HOJA_MOV) if conciliacion.HOJA_MOV in google().pestanas(SHEET_ID) else []
+    n = 0
+    for m in movs:
+        f = conciliacion._fecha_mov(m.get("Fecha"))
+        if f and (f.year, f.month) == (anio, mes) and m.get("Estado") == "Formato no reconocido":
+            n += 1
+    return n
+
+
+def abonos_banco_mes(anio: int, mes: int) -> float:
+    """Todo lo que entró a BanBajío en el mes según los avisos del banco (cobros y cualquier otro depósito)."""
+    movs = tabla(conciliacion.HOJA_MOV) if conciliacion.HOJA_MOV in google().pestanas(SHEET_ID) else []
+    total = 0.0
+    for m in movs:
+        f = conciliacion._fecha_mov(m.get("Fecha"))
+        if f and (f.year, f.month) == (anio, mes) and m.get("Tipo") == "Abono":
+            total += g.numero(m.get("Importe"))
+    return round(total, 2)
+
+
 def cargos_banco_mes(anio: int, mes: int) -> float:
     """Todos los cargos BanBajío del mes (incluye nómina por transferencia y retiros de socias)."""
     movs = tabla(conciliacion.HOJA_MOV) if conciliacion.HOJA_MOV in google().pestanas(SHEET_ID) else []
@@ -2019,8 +2041,9 @@ def datos_global(anio: int, mes_actual: int, _dia: str) -> dict:
         caja, _ = caja_del_mes(anio, n)
         nom = nomina_del_mes(anio, n)
         return {"efectivo": round(caja + nom["efectivo"], 2), "banbajio": cargos_banco_mes(anio, n),
-                "bankaool": 0.0, "detalle": {"caja": caja, "nomina_efectivo": nom["efectivo"],
-                                             "semanas": nom["semanas"]}}
+                "bankaool": 0.0, "ingreso_banbajio": abonos_banco_mes(anio, n),
+                "detalle": {"caja": caja, "nomina_efectivo": nom["efectivo"], "semanas": nom["semanas"],
+                            "sin_leer": movimientos_sin_leer(anio, n)}}
     detalle = {}
 
     def gc(n: int) -> dict:
@@ -2060,12 +2083,16 @@ def vista_global(usuario: str) -> None:
         else:
             st.error(f"No se pudo leer FIN2026 ({type(e).__name__}{detalle}). Intenta de nuevo con 🔄.")
         return
+    sin_leer = sum(d.get("sin_leer", 0) for d in r.get("detalle_corriente", {}).values())
+    if sin_leer:
+        st.warning(f"⚠️ Hay {sin_leer} aviso(s) de BanBajío de este mes que no se pudieron leer: el saldo de "
+                   "BanBajío puede no ser exacto. Revisa la pestaña Movimientos (Estado: Formato no reconocido).")
     c1, c2 = st.columns(2)
     c1.metric("💵 Efectivo", pesos0(r["efectivo"]))
     c2.metric("🏦 BanBajío", pesos0(r["banbajio"]))
     c1, c2, c3 = st.columns(3)
     c1.metric("En tus manos (verde/morado)", pesos0(r["efectivo_en_manos"]))
-    c2.metric("Lo tiene Evelyn (rojo)", pesos0(r["efectivo_evelyn"]))
+    c2.metric("Rojo", pesos0(r["efectivo_evelyn"]))
     c3.metric("Cobrado sin confirmar (sin color)", pesos0(r["efectivo_sin_confirmar"]))
     si = r.get("saldo_inicial", global2026.SALDO_INICIAL)
     st.caption(f"Saldo inicial 1-ene-2026: efectivo {pesos(si['efectivo'])} · BanBajío {pesos(si['banbajio'])}. "

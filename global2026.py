@@ -185,8 +185,10 @@ def leer(gg, fin_id: str, hasta_mes: int, gastos_mes_corriente, saldo_inicial: d
         gas = gastos_de_fila2(filas_menos[0]) if filas_menos else {"efectivo": 0.0, "banbajio": 0.0, "bankaool": 0.0}
         estimado = not any(gas.values())
         traspaso = 0.0
-        if estimado:
-            gas = gastos_mes_corriente(n)
+        if estimado:     # mes en curso: el banco manda (lo que de verdad entró y salió de BanBajío)
+            gas = dict(gastos_mes_corriente(n))
+            if "ingreso_banbajio" in gas:
+                ing = dict(ing, banbajio=round(float(gas.pop("ingreso_banbajio")), 2))
         else:   # renglones desde la fila 4, columnas C..G
             traspaso = traspaso_kibrit([list(f)[2:7] for f in filas_menos[2:]])
         # colores: las dos columnas de efectivo de ese mes vienen como una sola columna cada una
