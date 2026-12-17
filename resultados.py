@@ -180,3 +180,115 @@ def leer_fin(gg, fin_id: str, hasta_mes: int) -> dict:
         gastos = gastos_por_categoria(menos[2:]) if len(menos) > 2 else {}
         out[m] = {"ventas": ventas, "banbajio": banbajio, "gastos": gastos, "cerrado": bool(gastos)}
     return out
+
+
+# ============================================================ Indicadores de ventas
+
+FUENTES = ["Instagram / redes", "Google / internet", "Cliente que ya conocía", "Recomendación", "Otro", "Sin dato"]
+
+
+def fuente_de(v) -> str:
+    v = _norm(v)
+    if not v or v in ("n/d", "nd", "-"):
+        return "Sin dato"
+    if v == "internet /ig" or any(k in v for k in ("instagram", "redes", "facebook", "tiktok")) or v in ("ig", "fb"):
+        return "Instagram / redes"
+    if "google" in v or "internet" in v or "pagina" in v or "web" in v:
+        return "Google / internet"
+    if "cliente" in v or "recompra" in v:
+        return "Cliente que ya conocía"
+    if "recomend" in v:
+        return "Recomendación"
+    return "Otro"
+
+
+def resumen_ventas(filas: list[list]) -> dict:
+    """Pestaña +MES completa (desde la fila 1) → servicios, ventas, ventas por fuente."""
+    filas = [list(f) for f in filas]
+    servicios = _num((filas[0] + [""])[0]) if filas else 0.0
+    i_enc = next((i for i, f in enumerate(filas[:5]) if any(_norm(x) == "fecha" for x in f)), None)
+    if i_enc is None:
+        return {"servicios": servicios, "ventas": 0.0, "fuentes": {}}
+    enc = [_norm(h) for h in filas[i_enc]]
+    i_tot = next((i for i, h in enumerate(enc) if h.startswith("total")), None)
+    i_fue = next((i for i, h in enumerate(enc) if "recomend" in h), None)
+    fuentes: dict[str, float] = {}
+    ventas = 0.0
+    for f in filas[i_enc + 1:]:
+        f = f + [""] * 25
+        t = _num(f[i_tot]) if i_tot is not None else 0.0
+        if t <= 0:
+            continue
+        ventas += t
+        k = fuente_de(f[i_fue]) if i_fue is not None else "Sin dato"
+        fuentes[k] = fuentes.get(k, 0.0) + t
+    return {"servicios": servicios, "ventas": round(ventas, 2),
+            "fuentes": {k: round(v, 2) for k, v in fuentes.items()}}
+
+
+def leer_ventas(gg, fin_id: str, hasta_mes: int) -> dict:
+    """{mes: resumen_ventas} leyendo las pestañas +MES de un archivo FIN (una sola llamada)."""
+    tabs = gg.pestanas(fin_id)
+    nombres = [m for m in MESES[:hasta_mes] if f"+{m}" in tabs]
+    datos = gg.valores_varios(fin_id, [f"'+{m}'!A1:T1500" for m in nombres]) if nombres else []
+    return {m: resumen_ventas(d) for m, d in zip(nombres, datos)}
+
+
+def punto_equilibrio(estados: list[dict]) -> dict:
+    """Con los meses cerrados que se le den: gastos fijos al mes (operación + impuestos netos + nómina
+    directiva) entre el margen bruto → ventas (con IVA) que se necesitan al mes para quedar en cero."""
+    if not estados:
+        return {}
+    n = len(estados)
+    netas = sum(e["netas"] for e in estados)
+    ventas = sum(e["ventas"] for e in estados)
+    margen = sum(e["bruta"] for e in estados) / netas if netas else 0.0
+    fijos_op = sum(e["operacion_total"] + e["impuestos_netos"] for e in estados) / n
+    directiva = sum(e["directiva"] for e in estados) / n
+    factor_iva = ventas / netas if netas else 1.0
+    def ventas_para(utilidad_mensual: float) -> float:
+        return round((fijos_op + directiva + utilidad_mensual) / margen * factor_iva, 2) if margen else 0.0
+    return {"meses": n, "margen_bruto": round(margen * 100, 1), "fijos_operacion": round(fijos_op, 2),
+            "directiva": round(directiva, 2), "equilibrio": ventas_para(0.0), "ventas_para": ventas_para,
+            "venta_promedio": round(ventas / n, 2)}
+
+
+# ============================================================ Explicaciones (para quien no es administradora)
+
+EXPLICA = {
+    "Ventas (con IVA)": "Todo lo que cobraste por servicios en el periodo, tal como lo pagó el cliente.",
+    "− IVA cobrado (lo que cayó a BanBajío)": "El 16% que va incluido en lo que te pagaron a BanBajío. No es tuyo: "
+        "es del SAT, tú solo lo cobras y lo entregas.",
+    "Ventas netas": "Lo que de verdad es de CleanTox después de quitar el IVA. Es la base para todos los porcentajes.",
+    "Mano de obra": "Nómina del personal que hace los servicios (limpieza, choferes en servicio).",
+    "Tapetes (Felipe)": "Lo que le pagas a Felipe por lavar tapetes.",
+    "Pulido de mármol": "Lo que le pagas a Isidro u otros por pulido de mármol.",
+    "Insumos": "Productos de limpieza y material que se gasta en cada servicio.",
+    "Costo directo": "Lo que cuesta HACER los servicios. Si no hubiera servicios, no lo gastarías.",
+    "Utilidad bruta": "Lo que te deja cada peso vendido después de pagar el costo de hacer el servicio. "
+        "Mientras más alto el %, mejor está cobrado el servicio.",
+    "Nómina administrativa": "Sueldos de quienes no hacen servicios: administración, ventas, coordinación.",
+    "Aguinaldos": "Aguinaldo pagado al personal.",
+    "IMSS, INFONAVIT e ISN": "Seguro social, vivienda e impuesto sobre nómina que pagas por tener empleados.",
+    "Marketing digital": "Agencia de redes, Google Ads y publicidad en internet.",
+    "Camionetas, gasolina y viáticos": "Gasolina, casetas, estacionamientos, taxis, reparaciones y trámites de "
+        "las camionetas.",
+    "Oficina y contador": "Renta, servicios, papelería, comisiones bancarias y honorarios del contador.",
+    "Equipo (compra y mantenimiento)": "Máquinas, aspiradoras y su reparación.",
+    "Extraordinarios": "Gastos que no son de todos los meses (regalos, fiestas, imprevistos).",
+    "Otros gastos": "Gastos con una categoría que no reconocí. Conviene revisarlos y ponerles categoría.",
+    "Pagos por banco sin clasificar": "Cargos de BanBajío de este mes que aún no tienen categoría.",
+    "Gastos de operación": "Lo que cuesta TENER abierto el negocio, haya muchos o pocos servicios.",
+    "Utilidad de operación": "Lo que gana el negocio antes de impuestos y de pagarles a ustedes dos. "
+        "Es la mejor medida de si el negocio es sano.",
+    "− Impuestos SAT (pagado al SAT − IVA cobrado)": "Lo que pagaste al SAT menos el IVA que cobraste. Si sale a tu "
+        "favor (número positivo) es porque tus gastos con factura te dieron IVA para restar.",
+    "Utilidad antes de nómina directiva": "Lo que queda para ustedes como socias, ya con impuestos pagados.",
+    "− Nómina directiva": "El sueldo de Linda y Rosy.",
+    "Utilidad para dividendos": "Lo que realmente sobra después de todo. Es lo único que se puede repartir como "
+        "dividendo sin sacar dinero de ahorros. Si es negativo, ese mes el negocio no alcanzó.",
+}
+
+
+def explica(concepto: str) -> str:
+    return EXPLICA.get(concepto.strip(), "")

@@ -100,6 +100,7 @@ LIMITE_GASTO = float(cfg("LIMITE_GASTO_SIN_DUENA", 600))     # gastos mayores lo
 # Categorías de gasto = las mismas de FIN2026 (pestaña Datos, columna B, la lista de "Campo" en -MES).
 # Se leen de ahí; si FIN2026 no responde, se usa esta copia.
 FIN_SHEET_ID = cfg("FIN_SHEET_ID", "1h9zFaFOba3sh4v2UHvTXALBRuTnJcrFXJAVCEEYlOYo")
+FIN2025_SHEET_ID = cfg("FIN2025_SHEET_ID", "1J5h-n4RilD3YABIdoa2zhyDT2Yo7cysRdwhoDXtFeZI")
 ALMACEN = almacen.desde_config(cfg)          # app de almacén de Mitzi; sin ALMACEN_API_KEY queda apagada
 ALMACEN_APP_URL = cfg("ALMACEN_APP_URL", almacen.URL_APP)
 CATEGORIAS_GASTO = ["Adquisición de equipo", "Carga social", "Contador", "Extraordinarios", "Facturas",
@@ -921,7 +922,7 @@ def es_duena(usuario: str) -> bool:
 # Pantallas que ve cada rol (orden = orden en el menú)
 PANTALLAS = {
     "dueña": {"📅 Agenda": None, "📊 Resumen": "resumen", "🌐 Global 2026": "global",
-              "📈 Estado de resultados": "resultados", "🚐 Plan": "plan",
+              "📈 Estado de resultados": "resultados", "🎯 Indicadores": "indicadores", "🚐 Plan": "plan",
               "💰 Cobranza": "cobranza", "🧾 Gastos": "gastos", "📞 Recompra": "recompra"},
     # Sin encargado de operaciones (Ian ya no está), administración también arma el plan de mañana.
     "administración": {"📅 Agenda": None, "🚐 Plan de mañana": "plan", "💰 Cobranza": "cobranza",
@@ -1076,6 +1077,8 @@ def vista_oficina() -> None:
         vista_global(usuario)
     elif vista == "resultados" and es_duena(usuario):
         vista_resultados(usuario)
+    elif vista == "indicadores" and es_duena(usuario):
+        vista_indicadores(usuario)
     elif vista == "resumen" and es_duena(usuario):
         vista_resumen(usuario)
     elif vista == "gastos":
@@ -2125,19 +2128,31 @@ def vista_resultados(usuario: str) -> None:
 
     c1, c2, c3, c4 = st.columns(4)
     pct = (lambda x: f"{x / e['netas'] * 100:.1f}%") if e["netas"] else (lambda x: "—")
-    c1.metric("Ventas netas", pesos0(e["netas"]))
-    c2.metric("Utilidad bruta", pesos0(e["bruta"]), pct(e["bruta"]), delta_color="off")
-    c3.metric("Utilidad de operación", pesos0(e["util_operacion"]), pct(e["util_operacion"]), delta_color="off")
-    c4.metric("Para dividendos", pesos0(e["dividendos"]), pct(e["dividendos"]), delta_color="off")
+    c1.metric("Ventas netas", pesos0(e["netas"]), help=resultados.explica("Ventas netas"))
+    c2.metric("Utilidad bruta", pesos0(e["bruta"]), pct(e["bruta"]), delta_color="off",
+              help=resultados.explica("Utilidad bruta"))
+    c3.metric("Utilidad de operación", pesos0(e["util_operacion"]), pct(e["util_operacion"]), delta_color="off",
+              help=resultados.explica("Utilidad de operación"))
+    c4.metric("Para dividendos", pesos0(e["dividendos"]), pct(e["dividendos"]), delta_color="off",
+              help=resultados.explica("Utilidad para dividendos"))
 
     filas = resultados.tabla(e)
-    df = pd.DataFrame([{"Concepto": c, "Monto": m, "% de ventas netas": (m / e["netas"] * 100) if e["netas"] else 0}
-                       for c, m, _ in filas])
-    negritas = {c for c, _, t in filas if t in ("total", "subtotal")}
-    st.dataframe(
-        df.style.apply(lambda f: ["font-weight: bold" if f["Concepto"] in negritas else "" for _ in f], axis=1)
-        .format({"Monto": "${:,.0f}", "% de ventas netas": "{:.1f}%"}),
-        hide_index=True, width="stretch", height=min(40 + 36 * len(df), 900))
+    html = ['<table style="width:100%;border-collapse:collapse;font-size:0.95rem">']
+    for c, m, tipo in filas:
+        fuerte = tipo in ("total", "subtotal")
+        fondo = "background:#f3efe6;" if tipo == "total" else ""
+        p = f"{m / e['netas'] * 100:.1f}%" if e["netas"] else ""
+        color = "color:#b42318;" if m < 0 and fuerte else ""
+        html.append(f'<tr style="{fondo}border-top:1px solid #e5e5e5">'
+                    f'<td style="padding:6px 4px;{"font-weight:700;" if fuerte else ""}">{c.strip()}'
+                    f'<div style="font-size:0.78rem;color:#6b6b6b;font-weight:400;line-height:1.25">'
+                    f'{resultados.explica(c)}</div></td>'
+                    f'<td style="padding:6px 4px;text-align:right;white-space:nowrap;vertical-align:top;'
+                    f'{"font-weight:700;" if fuerte else ""}{color}">{pesos0(m)}</td>'
+                    f'<td style="padding:6px 4px;text-align:right;color:#6b6b6b;vertical-align:top">{p}</td></tr>')
+    html.append("</table>")
+    st.markdown("".join(html), unsafe_allow_html=True)
+    st.caption("El % es contra ventas netas: de cada $100 que son de CleanTox, cuántos se van en ese concepto.")
     if e["impuestos_netos"] < 0:
         st.caption(f"Impuestos: pagaste al SAT {pesos0(e['sat'])} y cobraste {pesos0(e['iva'])} de IVA; la "
                    "diferencia a tu favor sale del IVA acreditable de tus gastos y facturas. Revísalo con Janett.")
@@ -2146,6 +2161,8 @@ def vista_resultados(usuario: str) -> None:
                    "en efectivo. La comisión sí está en Oficina.")
 
     st.subheader("Mes por mes")
+    st.caption("Margen bruto = cuánto te deja cada $100 vendidos después de pagar el costo de hacer el servicio. "
+               "Para dividendos = lo que sobró ese mes después de todo, incluido el sueldo de ustedes.")
     st.dataframe(pd.DataFrame([{
         "Mes": n, "Ventas": x["ventas"], "Ventas netas": x["netas"], "Utilidad bruta": x["bruta"],
         "Margen bruto": (x["bruta"] / x["netas"] * 100) if x["netas"] else 0,
@@ -2156,6 +2173,136 @@ def vista_resultados(usuario: str) -> None:
                       | {"Margen bruto": "{:.1f}%"}),
         hide_index=True, width="stretch")
     st.caption(f"Calculado {r['calculado']}. Ventas con IVA según FIN2026; IVA = 16% de lo cobrado en BanBajío.")
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def datos_indicadores(anio: int, mes_actual: int, _dia: str) -> dict:
+    v26 = resultados.leer_ventas(google(), FIN_SHEET_ID, mes_actual)
+    v25 = resultados.leer_ventas(google(), FIN2025_SHEET_ID, 12)
+    return {"v26": v26, "v25": v25, "calculado": datetime.now(TZ).strftime("%d/%m/%Y %H:%M")}
+
+
+def vista_indicadores(usuario: str) -> None:
+    st.header("🎯 Indicadores de ventas")
+    a, b = st.columns([3, 1])
+    if b.button("🔄 Actualizar", width="stretch", key="ind_act"):
+        try:
+            google()._pestanas.clear()
+        except Exception:
+            pass
+        datos_indicadores.clear()
+        datos_resultados.clear()
+    hoy = datetime.now(TZ)
+    try:
+        with st.spinner("Leyendo FIN2026 y FIN2025…"):
+            d = datos_indicadores(hoy.year, hoy.month, hoy.strftime("%Y-%m-%d"))
+            r = datos_resultados(hoy.year, hoy.month, hoy.strftime("%Y-%m-%d"))
+    except Exception as e:
+        estado_http = getattr(getattr(e, "resp", None), "status", "")
+        st.error(f"No se pudo leer FIN ({type(e).__name__} {estado_http}). Intenta de nuevo con 🔄.")
+        return
+    v26, v25 = d["v26"], d["v25"]
+    estados = {e["mes"]: e for e in r["estados"]}
+    cerrados = [e for e in r["estados"] if not e["preliminar"]]
+    meses_c = [e["mes"] for e in cerrados]
+
+    # ---- Año contra año (mismos meses cerrados)
+    def tot(v, meses, k):
+        return sum(v.get(m, {}).get(k, 0) for m in meses)
+    s25, s26 = tot(v25, meses_c, "servicios"), tot(v26, meses_c, "servicios")
+    ve25, ve26 = tot(v25, meses_c, "ventas"), tot(v26, meses_c, "ventas")
+    t25, t26 = (ve25 / s25 if s25 else 0), (ve26 / s26 if s26 else 0)
+    var = lambda x, y: f"{(y / x - 1) * 100:+.1f}% vs 2025" if x else None
+    st.subheader(f"Año contra año ({meses_c[0].capitalize()}–{meses_c[-1].capitalize()})" if meses_c else "Año contra año")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Ventas 2026", pesos0(ve26), var(ve25, ve26))
+    c1.caption("Todo lo cobrado por servicios, comparado con los mismos meses de 2025.")
+    c2.metric("Servicios 2026", f"{s26:,.0f}", var(s25, s26))
+    c2.caption("Cuántos servicios se hicieron.")
+    c3.metric("Ticket promedio 2026", pesos0(t26), var(t25, t26))
+    c3.caption("Lo que paga en promedio un cliente por servicio (ventas ÷ servicios).")
+
+    filas = []
+    for m in resultados.MESES[:hoy.month]:
+        x26, x25 = v26.get(m, {}), v25.get(m, {})
+        e = estados.get(m)
+        mo = sum((e or {}).get("costo", {}).get(k, 0) for k in ("Mano de obra", "Tapetes (Felipe)", "Pulido de mármol"))
+        filas.append({"Mes": m.capitalize() + (" (en curso)" if e and e["preliminar"] else ""),
+                      "Servicios 2025": x25.get("servicios", 0), "Servicios 2026": x26.get("servicios", 0),
+                      "Ticket 2025": (x25.get("ventas", 0) / x25["servicios"]) if x25.get("servicios") else 0,
+                      "Ticket 2026": (x26.get("ventas", 0) / x26["servicios"]) if x26.get("servicios") else 0,
+                      "Ventas 2025": x25.get("ventas", 0), "Ventas 2026": x26.get("ventas", 0),
+                      "Mano de obra por servicio": (mo / x26["servicios"]) if x26.get("servicios") and e else 0})
+    st.caption("Mano de obra por servicio = lo que pagas de nómina operativa, tapetes y mármol ÷ número de servicios. "
+               "Si sube mientras el ticket no sube, cada servicio te deja menos.")
+    st.dataframe(pd.DataFrame(filas).style.format(
+        {"Servicios 2025": "{:,.0f}", "Servicios 2026": "{:,.0f}", "Ticket 2025": "${:,.0f}", "Ticket 2026": "${:,.0f}",
+         "Ventas 2025": "${:,.0f}", "Ventas 2026": "${:,.0f}", "Mano de obra por servicio": "${:,.0f}"}),
+        hide_index=True, width="stretch")
+
+    # ---- Punto de equilibrio
+    st.subheader("⚖️ Punto de equilibrio")
+    st.caption("Es lo mínimo que necesitas vender al mes para pagar TODO (servicios, sueldos, renta, impuestos y "
+               "el sueldo de ustedes) sin ganar ni perder. Abajo de esa cifra el negocio pierde ese mes.")
+    ult = cerrados[-3:]
+    pe = resultados.punto_equilibrio(ult)
+    if pe:
+        st.caption(f"Con los últimos {pe['meses']} meses cerrados: margen bruto {pe['margen_bruto']}%, gastos de "
+                   f"operación e impuestos {pesos0(pe['fijos_operacion'])} al mes y nómina directiva "
+                   f"{pesos0(pe['directiva'])} al mes.")
+        e1, e2 = st.columns(2)
+        e1.metric("Venta mínima al mes (quedar en $0)", pesos0(pe["equilibrio"]))
+        e1.caption("Con IVA, igual que como cobras.")
+        e2.metric("Venta promedio de esos meses", pesos0(pe["venta_promedio"]),
+                  f"{pesos0(pe['venta_promedio'] - pe['equilibrio'])} vs mínimo")
+        meta = st.number_input("¿Cuánto quieren repartir de dividendos al año (las dos socias)?", min_value=0.0,
+                               value=550000.0, step=50000.0, format="%.0f")
+        st.metric("Venta necesaria al mes para esa meta", pesos0(pe["ventas_para"](meta / 12)))
+        st.caption("Lo que tendrías que vender cada mes para pagar todo y además juntar esos dividendos en el año.")
+        en_curso = next((e for e in r["estados"] if e["preliminar"]), None)
+        if en_curso:
+            dias = calendar_dias(hoy.year, hoy.month)
+            avance = en_curso["ventas"] / pe["equilibrio"] * 100 if pe["equilibrio"] else 0
+            st.progress(min(avance / 100, 1.0),
+                        text=f"{en_curso['mes'].capitalize()}: llevas {pesos0(en_curso['ventas'])} "
+                             f"({avance:.0f}% del mínimo) al día {hoy.day} de {dias}")
+
+    # ---- Fuente de los clientes y marketing
+    st.subheader("📣 De dónde vienen las ventas (2026)")
+    st.caption("Cuánto se vendió a clientes según cómo llegaron (columna Recomendación de FIN2026). "
+               "\"Venta digital por $1 de marketing\" = lo que vendieron Instagram y Google ÷ lo que pagaste de "
+               "marketing ese mes. Si es menor a $5, el marketing está caro para lo que trae.")
+    ff = []
+    for m in resultados.MESES[:hoy.month]:
+        x = v26.get(m)
+        if not x:
+            continue
+        fu, tot_m = x["fuentes"], x["ventas"] or 1
+        e = estados.get(m)
+        mkt = (e or {}).get("operacion", {}).get("Marketing digital", 0)
+        digital = fu.get("Instagram / redes", 0) + fu.get("Google / internet", 0)
+        fila = {"Mes": m.capitalize()}
+        for k in resultados.FUENTES:
+            fila[k] = fu.get(k, 0)
+        fila["% sin dato"] = fu.get("Sin dato", 0) / tot_m * 100
+        fila["Marketing gastado"] = mkt
+        fila["Venta digital por $1 de marketing"] = (digital / mkt) if mkt else 0
+        ff.append(fila)
+    if ff:
+        fmt = {k: "${:,.0f}" for k in resultados.FUENTES + ["Marketing gastado"]}
+        fmt |= {"% sin dato": "{:.0f}%", "Venta digital por $1 de marketing": "${:,.2f}"}
+        st.dataframe(pd.DataFrame(ff).style.format(fmt), hide_index=True, width="stretch")
+        sin = sum(f["Sin dato"] for f in ff) / max(sum(v26[m]["ventas"] for m in v26), 1) * 100
+        if sin > 10:
+            st.warning(f"⚠️ {sin:.0f}% de la venta del año no tiene anotado cómo llegó el cliente (columna "
+                       "Recomendación en FIN2026). Sin ese dato no se puede medir el marketing.")
+    st.caption(f"Calculado {d['calculado']}. Servicios y ventas de FIN2025 y FIN2026 (+MES). La fuente en 2025 solo "
+               "existe de septiembre a diciembre.")
+
+
+def calendar_dias(anio: int, mes: int) -> int:
+    import calendar
+    return calendar.monthrange(anio, mes)[1]
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
