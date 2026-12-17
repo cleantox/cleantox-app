@@ -48,7 +48,11 @@ def _norm(t) -> str:
 def _num(x) -> float:
     if isinstance(x, (int, float)):
         return float(x)
-    s = str(x or "").replace("$", "").replace(",", "").strip()
+    s = str(x or "").replace("$", "").replace(" ", "").strip()
+    if "," in s and (s.rfind(",") > s.rfind(".")) and len(s) - s.rfind(",") <= 3:
+        s = s.replace(".", "").replace(",", ".")     # formato 3.900,00 (hoja en español)
+    else:
+        s = s.replace(",", "")
     try:
         return float(s)
     except ValueError:

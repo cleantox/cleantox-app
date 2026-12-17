@@ -152,7 +152,8 @@ class Google:
         out: list[list[list]] = []
         for i in range(0, len(rangos), 80):
             parte = rangos[i:i + 80]
-            r = _con_reintento(self.sheets.spreadsheets().values().batchGet(spreadsheetId=sheet_id, ranges=parte))
+            r = _con_reintento(self.sheets.spreadsheets().values().batchGet(spreadsheetId=sheet_id, ranges=parte,
+                                                                          valueRenderOption="UNFORMATTED_VALUE"))
             vr = r.get("valueRanges", [])
             out += [(vr[k].get("values", []) if k < len(vr) else []) for k in range(len(parte))]
         return out
