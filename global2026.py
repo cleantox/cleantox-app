@@ -38,6 +38,10 @@ def saldos_de_tabla(filas: list[dict]) -> dict:
         cuenta = _norm(f.get("Cuenta"))
         if "efectivo" in cuenta:
             out["efectivo"] = _num(f.get("Monto"))
+        elif "bajio" in cuenta and "cierre" in cuenta:      # "BanBajío cierre NOVIEMBRE" = estado de cuenta
+            mes = next((m for m in MESES if _norm(m) in cuenta), None)
+            if mes:
+                out.setdefault("cierres_banbajio", {})[mes] = _num(f.get("Monto"))
         elif "bajio" in cuenta:
             out["banbajio"] = _num(f.get("Monto"))
     return out
@@ -132,12 +136,16 @@ def calcular(meses: list[dict], saldo_inicial: dict | None = None) -> dict:
         sale_efe = g["efectivo"] + g["bankaool"]
         efe += entra_efe - sale_efe
         ban += i["banbajio"] - g["banbajio"]
+        cierre = (s0.get("cierres_banbajio") or {}).get(m["mes"])
+        if cierre is not None:          # mes con estado de cuenta: manda el banco
+            ban = cierre
         filas.append({"Mes": m["mes"].capitalize() + (" (en curso)" if m.get("estimado") else ""),
                       "Ingresos efectivo": i["efectivo"] + i["bankaool"], "Regreso Kibrit": k,
                       "Gastos efectivo": sale_efe, "Queda efectivo": round(entra_efe - sale_efe, 2),
                       "Ingresos BanBajío": i["banbajio"], "Gastos BanBajío": g["banbajio"],
                       "Queda BanBajío": round(i["banbajio"] - g["banbajio"], 2),
-                      "Efectivo acumulado": round(efe, 2), "BanBajío acumulado": round(ban, 2)})
+                      "Efectivo acumulado": round(efe, 2), "BanBajío acumulado": round(ban, 2),
+                      "BanBajío según": "estado de cuenta" if cierre is not None else "cálculo"})
     color = {"manos": 0.0, "evelyn": 0.0, "sin_confirmar": 0.0}
     for m in meses:
         for c in color:

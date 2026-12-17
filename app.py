@@ -31,6 +31,7 @@ import global2026
 import google_api as g
 import negocio
 from agenda import agenda_semanal
+import resultados
 import rutas
 from firma import recuadro_firma
 from parser_servicios import es_servicio, parsear_evento
@@ -919,7 +920,8 @@ def es_duena(usuario: str) -> bool:
 
 # Pantallas que ve cada rol (orden = orden en el menú)
 PANTALLAS = {
-    "dueña": {"📅 Agenda": None, "📊 Resumen": "resumen", "🌐 Global 2026": "global", "🚐 Plan": "plan",
+    "dueña": {"📅 Agenda": None, "📊 Resumen": "resumen", "🌐 Global 2026": "global",
+              "📈 Estado de resultados": "resultados", "🚐 Plan": "plan",
               "💰 Cobranza": "cobranza", "🧾 Gastos": "gastos", "📞 Recompra": "recompra"},
     # Sin encargado de operaciones (Ian ya no está), administración también arma el plan de mañana.
     "administración": {"📅 Agenda": None, "🚐 Plan de mañana": "plan", "💰 Cobranza": "cobranza",
@@ -1072,6 +1074,8 @@ def vista_oficina() -> None:
         vista_novedades(usuario)
     elif vista == "global" and es_duena(usuario):
         vista_global(usuario)
+    elif vista == "resultados" and es_duena(usuario):
+        vista_resultados(usuario)
     elif vista == "resumen" and es_duena(usuario):
         vista_resumen(usuario)
     elif vista == "gastos":
@@ -2033,6 +2037,125 @@ def cargos_banco_mes(anio: int, mes: int) -> float:
         if f and (f.year, f.month) == (anio, mes) and m.get("Tipo") == "Cargo":
             total += abs(g.numero(m.get("Importe")))
     return round(total, 2)
+
+
+def gastos_preliminares(anio: int, mes: int) -> dict:
+    """Gastos del mes en curso por categoría (todavía no está en −MES): Gastos 2026 (efectivo), nómina
+    semanal (mano de obra completa) y cargos del banco."""
+    _, caja = caja_del_mes(anio, mes)
+    gastos = dict(caja)
+    nom = nomina_del_mes(anio, mes)
+    gastos["Mano de Obra"] = gastos.get("Mano de Obra", 0.0) + nom["total"]
+    movs = tabla(conciliacion.HOJA_MOV) if conciliacion.HOJA_MOV in google().pestanas(SHEET_ID) else []
+    nomina_banco = 0.0
+    for m in movs:
+        f = conciliacion._fecha_mov(m.get("Fecha"))
+        if not f or (f.year, f.month) != (anio, mes) or m.get("Tipo") != "Cargo":
+            continue
+        x = abs(g.numero(m.get("Importe")))
+        cat = m.get("Categoría") or "Sin categoría"
+        quien = str(m.get("Contraparte (quién paga / a quién se paga)") or "")
+        if cat == "Nómina":
+            nomina_banco += x
+        elif cat == "Impuestos" and re.search(r"imss|infonavit|sipare", quien, re.I):
+            gastos["Carga social"] = gastos.get("Carga social", 0.0) + x
+        elif cat == "Impuestos":
+            gastos["Impuestos"] = gastos.get("Impuestos", 0.0) + x
+        else:
+            gastos["Pagos por banco sin clasificar"] = gastos.get("Pagos por banco sin clasificar", 0.0) + x
+    # la parte por transferencia de la nómina semanal ya está en "Mano de Obra"; lo demás (aguinaldos,
+    # quincenas administrativas) va a nómina administrativa
+    extra = max(0.0, nomina_banco - nom["transfer"])
+    if extra:
+        gastos["Nómina administrativos"] = gastos.get("Nómina administrativos", 0.0) + extra
+    return {k: round(v, 2) for k, v in gastos.items() if v}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def datos_resultados(anio: int, mes_actual: int, _dia: str) -> dict:
+    fin = resultados.leer_fin(google(), FIN_SHEET_ID, mes_actual)
+    estados = []
+    for n, mes in enumerate(resultados.MESES[:mes_actual], start=1):
+        d = fin.get(mes)
+        if not d:
+            continue
+        if d["cerrado"]:
+            estados.append(resultados.estado(d["ventas"], d["banbajio"], d["gastos"], mes))
+        elif n == mes_actual:
+            estados.append(resultados.estado(d["ventas"], d["banbajio"], gastos_preliminares(anio, n), mes,
+                                             preliminar=True))
+    return {"estados": estados, "calculado": datetime.now(TZ).strftime("%d/%m/%Y %H:%M")}
+
+
+def vista_resultados(usuario: str) -> None:
+    st.header("📈 Estado de resultados 2026")
+    st.caption("Ventas − IVA − costo directo − gastos de operación − impuestos − nómina directiva = lo que queda "
+               "para dividendos. Sale de FIN2026; el mes en curso es preliminar.")
+    a, b = st.columns([3, 1])
+    if b.button("🔄 Actualizar", width="stretch", key="res_act"):
+        try:
+            google()._pestanas.clear()
+        except Exception:
+            pass
+        datos_resultados.clear()
+    hoy = datetime.now(TZ)
+    try:
+        with st.spinner("Leyendo FIN2026…"):
+            r = datos_resultados(hoy.year, hoy.month, hoy.strftime("%Y-%m-%d"))
+    except Exception as e:
+        estado_http = getattr(getattr(e, "resp", None), "status", "")
+        st.error(f"No se pudo leer FIN2026 ({type(e).__name__} {estado_http}). Intenta de nuevo con 🔄.")
+        return
+    estados = r["estados"]
+    if not estados:
+        st.info("Todavía no hay meses en FIN2026.")
+        return
+    nombres = [e["mes"].capitalize() + (" (preliminar)" if e["preliminar"] else "") for e in estados]
+    cerrados = [e for e in estados if not e["preliminar"]]
+    opciones = nombres + ["Año acumulado (meses cerrados)"]
+    defecto = len(cerrados) - 1 if cerrados else 0
+    eleccion = a.selectbox("Periodo", opciones, index=defecto)
+    if eleccion.startswith("Año"):
+        e = resultados.sumar(cerrados, "Acumulado")
+    else:
+        e = estados[nombres.index(eleccion)]
+    if e["preliminar"]:
+        st.warning("Mes en curso: los gastos salen de Gastos 2026, la nómina semanal y los cargos del banco. "
+                   "Se vuelve definitivo cuando copias los gastos a −" + e["mes"] + ".")
+
+    c1, c2, c3, c4 = st.columns(4)
+    pct = (lambda x: f"{x / e['netas'] * 100:.1f}%") if e["netas"] else (lambda x: "—")
+    c1.metric("Ventas netas", pesos0(e["netas"]))
+    c2.metric("Utilidad bruta", pesos0(e["bruta"]), pct(e["bruta"]), delta_color="off")
+    c3.metric("Utilidad de operación", pesos0(e["util_operacion"]), pct(e["util_operacion"]), delta_color="off")
+    c4.metric("Para dividendos", pesos0(e["dividendos"]), pct(e["dividendos"]), delta_color="off")
+
+    filas = resultados.tabla(e)
+    df = pd.DataFrame([{"Concepto": c, "Monto": m, "% de ventas netas": (m / e["netas"] * 100) if e["netas"] else 0}
+                       for c, m, _ in filas])
+    negritas = {c for c, _, t in filas if t in ("total", "subtotal")}
+    st.dataframe(
+        df.style.apply(lambda f: ["font-weight: bold" if f["Concepto"] in negritas else "" for _ in f], axis=1)
+        .format({"Monto": "${:,.0f}", "% de ventas netas": "{:.1f}%"}),
+        hide_index=True, width="stretch", height=min(40 + 36 * len(df), 900))
+    if e["impuestos_netos"] < 0:
+        st.caption(f"Impuestos: pagaste al SAT {pesos0(e['sat'])} y cobraste {pesos0(e['iva'])} de IVA; la "
+                   "diferencia a tu favor sale del IVA acreditable de tus gastos y facturas. Revísalo con Janett.")
+    if e["kibrit"]:
+        st.caption(f"Facturas Kibrit del periodo ({pesos0(e['kibrit'])}) no cuentan como gasto: el dinero regresa "
+                   "en efectivo. La comisión sí está en Oficina.")
+
+    st.subheader("Mes por mes")
+    st.dataframe(pd.DataFrame([{
+        "Mes": n, "Ventas": x["ventas"], "Ventas netas": x["netas"], "Utilidad bruta": x["bruta"],
+        "Margen bruto": (x["bruta"] / x["netas"] * 100) if x["netas"] else 0,
+        "Gastos operación": x["operacion_total"], "Utilidad operación": x["util_operacion"],
+        "Nómina directiva": x["directiva"], "Para dividendos": x["dividendos"]} for n, x in zip(nombres, estados)])
+        .style.format({c: "${:,.0f}" for c in ["Ventas", "Ventas netas", "Utilidad bruta", "Gastos operación",
+                                                 "Utilidad operación", "Nómina directiva", "Para dividendos"]}
+                      | {"Margen bruto": "{:.1f}%"}),
+        hide_index=True, width="stretch")
+    st.caption(f"Calculado {r['calculado']}. Ventas con IVA según FIN2026; IVA = 16% de lo cobrado en BanBajío.")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
