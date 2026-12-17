@@ -23,7 +23,24 @@ from __future__ import annotations
 
 MESES = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE",
          "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"]
-SALDO_INICIAL = {"efectivo": 100_000.00, "banbajio": 20_889.01}     # 1-ene-2026, dato de Linda
+# 1-ene-2026. Efectivo = cierre de FIN2025: "Flujo de efectivo" a noviembre $786,064.49 + diciembre −$13,255.10
+# (ingresos efectivo $502,385.50 + Bankaol $16,082.02 + regreso Kibrit $72,000 − gastos efectivo e Inbursa
+# $603,722.62) − dividendos pagados en efectivo en diciembre $550,000 ($275,000 por socia) = $222,809.39.
+# BanBajío = dato de Linda. Se pueden cambiar en la pestaña "Saldos iniciales" de Central.
+SALDO_INICIAL = {"efectivo": 222_809.39, "banbajio": 20_889.01}
+HOJA_SALDOS = "Saldos iniciales"
+
+
+def saldos_de_tabla(filas: list[dict]) -> dict:
+    """Pestaña "Saldos iniciales" (Cuenta | Monto | Nota). Lo que no esté ahí queda con SALDO_INICIAL."""
+    out = dict(SALDO_INICIAL)
+    for f in filas:
+        cuenta = _norm(f.get("Cuenta"))
+        if "efectivo" in cuenta:
+            out["efectivo"] = _num(f.get("Monto"))
+        elif "bajio" in cuenta:
+            out["banbajio"] = _num(f.get("Monto"))
+    return out
 
 VERDE, MORADO, ROJO = (0.0, 1.0, 0.0), (0.6, 0.0, 1.0), (1.0, 0.0, 0.0)
 
@@ -135,7 +152,7 @@ def _col_letra(i: int) -> str:
     return chr(ord("A") + i)
 
 
-def leer(gg, fin_id: str, hasta_mes: int, gastos_mes_corriente) -> dict:
+def leer(gg, fin_id: str, hasta_mes: int, gastos_mes_corriente, saldo_inicial: dict | None = None) -> dict:
     """Lee FIN2026 de enero a `hasta_mes`. `gastos_mes_corriente(n_mes)` da {"efectivo","banbajio","bankaool"}
     para un mes cuya −MES todavía está vacía."""
     tabs = gg.pestanas(fin_id)
@@ -170,4 +187,4 @@ def leer(gg, fin_id: str, hasta_mes: int, gastos_mes_corriente) -> dict:
             color = {"manos": color["sin_confirmar"], "evelyn": 0.0, "sin_confirmar": 0.0}
         meses.append({"mes": mes, "ingresos": ing, "gastos": gas, "traspaso": traspaso, "estimado": estimado,
                       "color": color})
-    return calcular(meses)
+    return calcular(meses, saldo_inicial)

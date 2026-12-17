@@ -2027,7 +2027,10 @@ def datos_global(anio: int, mes_actual: int, _dia: str) -> dict:
         d = gastos_corriente(n)
         detalle[n] = d.pop("detalle")
         return d
-    r = global2026.leer(google(), FIN_SHEET_ID, mes_actual, gc)
+    saldos = global2026.saldos_de_tabla(tabla(global2026.HOJA_SALDOS)
+                                        if global2026.HOJA_SALDOS in google().pestanas(SHEET_ID) else [])
+    r = global2026.leer(google(), FIN_SHEET_ID, mes_actual, gc, saldos)
+    r["saldo_inicial"] = saldos
     r["detalle_corriente"] = detalle
     r["calculado"] = datetime.now(TZ).strftime("%d/%m/%Y %H:%M")
     return r
@@ -2055,9 +2058,34 @@ def vista_global(usuario: str) -> None:
     c1.metric("En tus manos (verde/morado)", pesos0(r["efectivo_en_manos"]))
     c2.metric("Lo tiene Evelyn (rojo)", pesos0(r["efectivo_evelyn"]))
     c3.metric("Cobrado sin confirmar (sin color)", pesos0(r["efectivo_sin_confirmar"]))
-    st.caption(f"Saldo inicial 1-ene-2026: efectivo {pesos(global2026.SALDO_INICIAL['efectivo'])} · BanBajío "
-               f"{pesos(global2026.SALDO_INICIAL['banbajio'])}. Calculado {r['calculado']}. "
-               "Es un cálculo con FIN2026: compáralo con el estado de cuenta y con el conteo de caja.")
+    si = r.get("saldo_inicial", global2026.SALDO_INICIAL)
+    st.caption(f"Saldo inicial 1-ene-2026: efectivo {pesos(si['efectivo'])} · BanBajío {pesos(si['banbajio'])}. "
+               f"Calculado {r['calculado']}. Es un cálculo con FIN2026: compáralo con el estado de cuenta y con el "
+               "conteo de caja.")
+    with st.expander("✏️ Cambiar saldo inicial 2026"):
+        st.caption("Efectivo: cierre de FIN2025 (Flujo de efectivo a noviembre $786,064.49 + diciembre "
+                   "−$13,255.10 − dividendos en efectivo $550,000 = $222,809.39). Si al 1-ene contaste otra "
+                   "cantidad, ajústalo aquí.")
+        a, b = st.columns(2)
+        efe = a.number_input("Efectivo al 1-ene-2026", value=float(si["efectivo"]), step=1000.0, format="%.2f")
+        ban = b.number_input("BanBajío al 1-ene-2026", value=float(si["banbajio"]), step=1000.0, format="%.2f")
+        nota = st.text_input("Nota (de dónde sale el dato)", key="saldo_nota")
+        if st.button("Guardar saldo inicial", type="primary"):
+            gg = google()
+            gg.asegurar_tabla(SHEET_ID, global2026.HOJA_SALDOS)
+            ahora = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
+            filas = {str(f.get("Cuenta")): f for f in tabla(global2026.HOJA_SALDOS)} \
+                if global2026.HOJA_SALDOS in gg.pestanas(SHEET_ID) else {}
+            for cuenta, monto in (("Efectivo", efe), ("BanBajío", ban)):
+                datos = {"Cuenta": cuenta, "Monto": round(monto, 2), "Nota": nota, "Actualizó": usuario,
+                         "Fecha": ahora}
+                if cuenta in filas:
+                    gg.actualizar(SHEET_ID, global2026.HOJA_SALDOS, filas[cuenta]["_fila"], datos)
+                else:
+                    gg.agregar(SHEET_ID, global2026.HOJA_SALDOS, datos)
+            datos_global.clear()
+            refrescar()
+            st.rerun()
     for n, d in r.get("detalle_corriente", {}).items():
         st.info(f"**{global2026.MESES[n - 1].capitalize()} (en curso):** su pestaña −{global2026.MESES[n - 1]} "
                 f"todavía está vacía, así que los gastos son estimados: efectivo = Gastos 2026 "

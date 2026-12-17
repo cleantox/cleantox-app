@@ -32,6 +32,7 @@ SCOPES = [
 # ------------------------------------------------------------------ pestañas de la hoja
 HOJA_PAGOS = "Pagos"
 TABLAS = {
+    "Saldos iniciales": ["Cuenta", "Monto", "Nota", "Actualizó", "Fecha"],
     "Pagos": ["Fecha servicio", "Cliente", "Monto anticipo", "Monto liquidación", "Método de pago", "Registrado",
               "Estado", "Confirmó", "Fecha confirmación", "Notas",
               # columnas que usa la app (van ocultas al final)
