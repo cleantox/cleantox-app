@@ -154,31 +154,41 @@ def _col_letra(i: int) -> str:
 
 def leer(gg, fin_id: str, hasta_mes: int, gastos_mes_corriente, saldo_inicial: dict | None = None) -> dict:
     """Lee FIN2026 de enero a `hasta_mes`. `gastos_mes_corriente(n_mes)` da {"efectivo","banbajio","bankaool"}
-    para un mes cuya −MES todavía está vacía."""
+    para un mes cuya −MES todavía está vacía. Todas las lecturas van en 2 llamadas a Google (para no topar el
+    límite de lecturas por minuto)."""
     tabs = gg.pestanas(fin_id)
     nombres = [m for m in MESES[:hasta_mes] if f"+{m}" in tabs]
-    cols = {m: columnas_ingreso((gg.valores(fin_id, f"'+{m}'!A3:R3") or [[]])[0]) for m in nombres}
-    rangos = []
+    rangos, idx = [], {}
+    for m in nombres:
+        idx[("+", m)] = len(rangos)
+        rangos.append(f"'+{m}'!A2:R3")
+        if f"-{m}" in tabs:
+            idx[("-", m)] = len(rangos)
+            rangos.append(f"'-{m}'!A2:G1000")
+    datos = gg.valores_varios(fin_id, rangos) if rangos else []
+    mas = {m: (list(datos[idx[("+", m)]]) + [[], []])[:2] for m in nombres}
+    menos = {m: datos[idx[("-", m)]] for m in nombres if ("-", m) in idx}
+    cols = {m: columnas_ingreso(mas[m][1]) for m in nombres}
+    rangos_color = []
     for m in nombres:
         for k in ("ant_efe", "liq_efe"):
             if cols[m].get(k) is not None:
                 letra = _col_letra(cols[m][k])
-                rangos.append(f"'+{m}'!{letra}4:{letra}700")
-    celdas = gg.celdas_con_color(fin_id, rangos) if rangos else {}
+                rangos_color.append(f"'+{m}'!{letra}4:{letra}700")
+    celdas = gg.celdas_con_color(fin_id, rangos_color) if rangos_color else {}
     meses = []
     for n, mes in enumerate(MESES[:hasta_mes], start=1):
         if mes not in nombres:
             continue
-        ing = ingresos_de_fila2((gg.valores(fin_id, f"'+{mes}'!A2:R2") or [[]])[0], cols[mes])
-        tiene_menos = f"-{mes}" in tabs
-        gas = gastos_de_fila2((gg.valores(fin_id, f"'-{mes}'!A2:F2") or [[]])[0]) if tiene_menos else \
-            {"efectivo": 0.0, "banbajio": 0.0, "bankaool": 0.0}
+        ing = ingresos_de_fila2(mas[mes][0], cols[mes])
+        filas_menos = menos.get(mes, [])
+        gas = gastos_de_fila2(filas_menos[0]) if filas_menos else {"efectivo": 0.0, "banbajio": 0.0, "bankaool": 0.0}
         estimado = not any(gas.values())
         traspaso = 0.0
         if estimado:
             gas = gastos_mes_corriente(n)
-        else:
-            traspaso = traspaso_kibrit(gg.valores(fin_id, f"'-{mes}'!C4:G1000"))
+        else:   # renglones desde la fila 4, columnas C..G
+            traspaso = traspaso_kibrit([list(f)[2:7] for f in filas_menos[2:]])
         # colores: las dos columnas de efectivo de ese mes vienen como una sola columna cada una
         vacia = ("", ())
         filas_color = [[fila[0], vacia, vacia, vacia] for fila in celdas.get(f"+{mes}", []) if fila]

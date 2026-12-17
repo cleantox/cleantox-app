@@ -2041,6 +2041,10 @@ def vista_global(usuario: str) -> None:
     a, b = st.columns([3, 1])
     a.caption("Cuánto hay en efectivo y en BanBajío con todo el año: saldo inicial + ingresos − gastos.")
     if b.button("🔄 Actualizar ahora", width="stretch"):
+        try:
+            google()._pestanas.clear()
+        except Exception:
+            pass
         datos_global.clear()
         caja_del_mes.clear()
         nomina_del_mes.clear()
@@ -2049,7 +2053,12 @@ def vista_global(usuario: str) -> None:
         with st.spinner("Sumando ingresos y gastos de todo el año…"):
             r = datos_global(hoy().year, hoy().month, hoy().isoformat())
     except Exception as e:
-        st.error(f"No se pudo leer FIN2026 ({type(e).__name__}). Intenta de nuevo con 🔄.")
+        estado = getattr(getattr(e, "resp", None), "status", "")
+        detalle = f" {estado}" if estado else ""
+        if str(estado) == "429":
+            st.error("Google pidió esperar: se hicieron demasiadas lecturas en un minuto. Espera 1 minuto y toca 🔄.")
+        else:
+            st.error(f"No se pudo leer FIN2026 ({type(e).__name__}{detalle}). Intenta de nuevo con 🔄.")
         return
     c1, c2 = st.columns(2)
     c1.metric("💵 Efectivo", pesos0(r["efectivo"]))

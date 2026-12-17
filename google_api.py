@@ -93,6 +93,21 @@ def _num(v) -> float:
         return 0.0
 
 
+
+def _con_reintento(peticion, intentos: int = 4):
+    """Ejecuta una petición de Google; si Google responde "demasiadas lecturas" (429) o falla de su lado (5xx),
+    espera y reintenta (1 s, 2 s, 4 s)."""
+    import time
+    from googleapiclient.errors import HttpError
+    for n in range(intentos):
+        try:
+            return peticion.execute()
+        except HttpError as e:
+            estado = getattr(getattr(e, "resp", None), "status", 0)
+            if int(estado or 0) not in (429, 500, 502, 503) or n == intentos - 1:
+                raise
+            time.sleep(2 ** n)
+
 class Google:
     def __init__(self, creds: Credentials):
         self.cal = build("calendar", "v3", credentials=creds, cache_discovery=False)
@@ -129,16 +144,26 @@ class Google:
     # ============================================================== hojas (genérico)
 
     def valores(self, sheet_id: str, rango: str) -> list[list]:
-        r = self.sheets.spreadsheets().values().get(spreadsheetId=sheet_id, range=rango).execute()
+        r = _con_reintento(self.sheets.spreadsheets().values().get(spreadsheetId=sheet_id, range=rango))
         return r.get("values", [])
+
+    def valores_varios(self, sheet_id: str, rangos: list[str]) -> list[list[list]]:
+        """Varios rangos en una sola llamada (batchGet). Devuelve una lista de filas por rango, en orden."""
+        out: list[list[list]] = []
+        for i in range(0, len(rangos), 80):
+            parte = rangos[i:i + 80]
+            r = _con_reintento(self.sheets.spreadsheets().values().batchGet(spreadsheetId=sheet_id, ranges=parte))
+            vr = r.get("valueRanges", [])
+            out += [(vr[k].get("values", []) if k < len(vr) else []) for k in range(len(parte))]
+        return out
 
     def celdas_con_color(self, sheet_id: str, rangos: list[str]) -> dict[str, list[list[tuple]]]:
         """Valor y color de fondo de cada celda. Devuelve {pestaña: [[(valor, (r, g, b)), ...], ...]}.
         Sirve para leer las convenciones de color de FIN2026 (verde = efectivo ya en manos de la dueña)."""
-        r = self.sheets.spreadsheets().get(
+        r = _con_reintento(self.sheets.spreadsheets().get(
             spreadsheetId=sheet_id, ranges=rangos, includeGridData=True,
             fields="sheets(properties.title,data(rowData.values(effectiveValue,formattedValue,"
-                   "effectiveFormat.backgroundColor)))").execute()
+                   "effectiveFormat.backgroundColor)))"))
         out: dict[str, list[list[tuple]]] = {}
         for sh in r.get("sheets", []):
             filas = out.setdefault(sh["properties"]["title"], [])
