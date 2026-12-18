@@ -20,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 import almacen
+import almacen_revision
 import calculos
 import cobranza
 import conciliacion
@@ -884,7 +885,7 @@ def usuario_oficina() -> str:
             st.login()
         st.stop()
     correo = (st.user.get("email") or "").lower()
-    if correo not in ADMINS and not ROL_EXPLICITO(correo):
+    if correo not in ADMINS and not ROL_EXPLICITO(correo) and not almacen_revision.permiso(correo):
         st.error(f"La cuenta {correo} no tiene acceso.")
         if st.button("Cerrar sesión"):
             st.logout()
@@ -912,7 +913,7 @@ def rol(usuario: str) -> str:
     """dueña / administración / operaciones. Quien está en ADMINS sin rol se trata como administración."""
     if MODO_LOCAL:
         return st.session_state.get("rol_prueba", "dueña")
-    return ROL_EXPLICITO(usuario) or "administración"
+    return ROL_EXPLICITO(usuario) or ("administración" if usuario in ADMINS else "almacen")
 
 
 def es_duena(usuario: str) -> bool:
@@ -990,15 +991,18 @@ def vista_oficina() -> None:
     usuario = usuario_oficina()
     qp = st.query_params
     mi_rol = rol(usuario)
-    pantallas = PANTALLAS[mi_rol]
+    pantallas = dict(PANTALLAS.get(mi_rol, {}))
+    acceso_almacen = almacen_revision.permiso(usuario) if not MODO_LOCAL else ""
+    if acceso_almacen:
+        pantallas["📦 Almacén"] = "almacen"
 
     nuevas = 0
-    if mi_rol != "operaciones":
+    if mi_rol not in ("operaciones", "almacen") and qp.get("vista") != "almacen":
         nuevas = contar_novedades(usuario)
         pantallas = {**pantallas, "🔔 Novedades": "novedades"}
     vista = qp.get("vista")
     if vista not in pantallas.values():          # pantalla que su rol no ve -> agenda
-        vista = None
+        vista = "almacen" if mi_rol == "almacen" else None
 
     # En el celular el menú lateral se abre con "☰ Menú" (arriba a la izquierda); hay que dejarle espacio
     st.markdown("<style>@media (max-width:768px){.block-container,[data-testid='stMainBlockContainer']"
@@ -1025,7 +1029,6 @@ def vista_oficina() -> None:
         if st.button("🔄 Recargar datos", width="stretch"):
             st.cache_data.clear()
             st.rerun()
-        st.link_button("📦 Almacén", ALMACEN_APP_URL, width="stretch")
         if es_duena(usuario):
             st.link_button("Abrir hoja CleanTox Central", f"https://docs.google.com/spreadsheets/d/{SHEET_ID}",
                            width="stretch")
@@ -1042,15 +1045,6 @@ def vista_oficina() -> None:
                                f"cancelados: {r['cancelar']}")
                 except almacen.ErrorAlmacen as e:
                     st.error(str(e))
-            if st.button("🔌 Probar conexión con almacén", width="stretch"):
-                if not ALMACEN.activo:
-                    st.info("Falta poner ALMACEN_API_KEY en los secretos de la app (te la da Mitzi).")
-                else:
-                    try:
-                        ALMACEN.ping()
-                        st.success("✅ Conectada con la app de almacén.")
-                    except almacen.ErrorAlmacen as e:
-                        st.error(str(e))
             if st.button("📊 Actualizar reporte semanal", width="stretch"):
                 with st.spinner("Armando reporte…"):
                     actualizar_reporte()
@@ -1063,6 +1057,9 @@ def vista_oficina() -> None:
             if st.button(f"🔔 Tienes {nuevas} novedad{'es' if nuevas != 1 else ''} sin ver", type="tertiary"):
                 ir(vista="novedades", ver=None)
 
+    if mi_rol == "almacen" or vista == "almacen":
+        almacen_revision.mostrar()
+        return
     if qp.get("ver"):
         ficha(qp["ver"], usuario)
     elif vista == "recompra":
