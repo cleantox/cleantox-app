@@ -21,6 +21,7 @@ import streamlit as st
 
 import almacen
 import almacen_revision
+import almacen_pruebas
 import calculos
 import cobranza
 import conciliacion
@@ -1058,7 +1059,7 @@ def vista_oficina() -> None:
                 ir(vista="novedades", ver=None)
 
     if mi_rol == "almacen" or vista == "almacen":
-        almacen_revision.mostrar()
+        almacen_pruebas.mostrar()
         return
     if qp.get("ver"):
         ficha(qp["ver"], usuario)
