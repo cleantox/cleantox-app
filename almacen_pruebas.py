@@ -53,6 +53,8 @@ def ejecutar(accion, valores):
     if not anterior or anterior['payload']!=payload:
         anterior={'payload':payload,'id':str(uuid.uuid4())}
         st.session_state[key]=anterior
+    if accion=='registrar' and anterior.get('resultado') is not None:
+        return anterior['resultado']
     with conectar(escritura=True) as cn:
         if accion=='registrar':
             args=(actor,anterior['id'],valores['producto'],valores['tipo'],valores['fecha'],
@@ -65,7 +67,11 @@ def ejecutar(accion, valores):
             r=cn.execute('SELECT almacen_pruebas.corregir_movimiento(%s,%s,%s,%s,%s,%s,%s,%s,%s) r',args).fetchone()['r']
         else:
             raise ValueError('Acción no disponible.')
-    st.session_state.pop(key,None)
+    if accion=='registrar':
+        anterior['resultado']=r
+        st.session_state[key]=anterior
+    else:
+        st.session_state.pop(key,None)
     return r
 
 
@@ -98,6 +104,17 @@ def unidad(p):
 
 
 def nuevo(datos):
+    actor=revision.identidad()
+    guardado=st.session_state.get('_prueba_movimiento_guardado')
+    if guardado and guardado['actor']==actor:
+        st.success('Este movimiento de prueba ya quedó guardado.')
+        st.write(guardado['resumen'])
+        st.caption('Para registrar otro movimiento, inicia una captura nueva con el botón de abajo.')
+        if st.button('Capturar otro movimiento',type='primary'):
+            st.session_state.pop('_prueba_movimiento_guardado',None)
+            st.session_state.pop('_almacen_prueba_solicitud_registrar',None)
+            st.rerun()
+        return
     ocultos={s['record_id'] for s in datos['catalog_status'] if s['entity']=='product' and s['inactive']}
     productos=sorted([p for p in datos['products'] if p['id'] not in ocultos and p['counted']==1],key=lambda p:revision.orden_nombre(p['name']))
     if not productos:
@@ -140,9 +157,13 @@ def nuevo(datos):
         costo=precio/factor
     if st.button('Guardar movimiento DE PRUEBA',type='primary',disabled=bloqueado or not nota.strip()):
         try:
-            ejecutar('registrar',{'producto':pid,'tipo':tipo,'fecha':fecha.isoformat(),'cantidad':float(n) if botella else q,'nota':nota,'costo':costo})
+            resultado=ejecutar('registrar',{'producto':pid,'tipo':tipo,'fecha':fecha.isoformat(),'cantidad':float(n) if botella else q,'nota':nota,'costo':costo})
         except Exception as e:error_seguro(e)
         else:
+            st.session_state['_prueba_movimiento_guardado']={
+                'actor':actor,'id':resultado.get('id',''),
+                'resumen':f"{p['name']} · {tipo} · {n:g} botellas" if botella else f"{p['name']} · {tipo} · {n:g} {u}"
+            }
             st.session_state['_prueba_flash']='Movimiento guardado en pruebas. La app original y el respaldo no cambiaron.'
             st.rerun()
 
