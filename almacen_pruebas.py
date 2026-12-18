@@ -223,10 +223,14 @@ def mostrar():
     try:
         with st.spinner('Leyendo datos de prueba…'):datos=datos_pruebas()
     except Exception as e:error_seguro(e);return
-    accion=st.selectbox('Acción',['Nuevo movimiento','Editar movimiento','Existencias de prueba','Editar catálogos'],key='prueba_accion')
+    accion=st.selectbox('Acción',['Nuevo movimiento','Editar movimiento','Existencias de prueba','Editar catálogos','Altas de catálogos','Ocultar / reactivar'],key='prueba_accion')
     if accion=='Nuevo movimiento':nuevo(datos)
     elif accion=='Editar movimiento':editar(datos)
     elif accion=='Editar catálogos':
         import almacen_catalogos
         almacen_catalogos.mostrar(datos)
+    elif accion in ('Altas de catálogos','Ocultar / reactivar'):
+        import almacen_altas
+        if accion=='Altas de catálogos':almacen_altas.alta(datos)
+        else:almacen_altas.estado(datos)
     else:revision.tabla(revision.existencias(datos))
