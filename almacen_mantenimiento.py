@@ -133,6 +133,47 @@ def descripcion(r):
                      for k,label in labels.items())
 
 
+CAMPOS_HISTORIAL={'date':'Fecha del servicio / revisión','service_type':'Tipo de registro','state':'Estado',
+ 'work':'Trabajo realizado','responsible':'Responsable o taller','cost':'Costo MXN','kilometers':'Kilometraje',
+ 'maintenance':'Se realizó mantenimiento','due':'Próxima fecha','result':'Resultado de verificación',
+ 'expires':'Vigencia de verificación','note':'Observaciones'}
+
+
+def valor_historial(campo,valor):
+    if valor is None or valor=='':return 'Sin dato'
+    if campo=='maintenance':return 'Sí' if valor==1 else 'No'
+    if campo=='cost':
+        n=float(valor)
+        return f'${n:,.2f}' if round(n,2)==n else '$'+str(valor)
+    return str(valor)
+
+
+def filas_cambio(antes,despues):
+    filas=[]
+    for campo,label in CAMPOS_HISTORIAL.items():
+        viejo=antes.get(campo) if antes else None;nuevo=despues.get(campo)
+        if antes is not None and viejo==nuevo:continue
+        filas.append({'Campo':label,'Antes':valor_historial(campo,viejo) if antes else 'Sin registro',
+                      'Después':valor_historial(campo,nuevo)})
+    return filas
+
+
+def mostrar_eventos(cambios,registro):
+    if not cambios:
+        st.caption('Este registro no tiene correcciones guardadas.');return
+    elegida=st.selectbox('Evento del historial',list(range(len(cambios))),
+        format_func=lambda i:f"{cambios[i]['Acción']} · {cambios[i]['Fecha']} · {cambios[i]['Motivo']}",
+        key='mant_evento_'+registro)
+    ev=cambios[elegida]
+    st.text('Usuario: '+str(ev['Usuario']))
+    st.text('Motivo: '+str(ev['Motivo']))
+    st.text('Fecha del cambio: '+str(ev['Fecha']))
+    # Tabla estática: envuelve textos completos y no requiere abrir celdas.
+    filas=filas_cambio(ev['antes'],ev['despues'])
+    if filas:st.table(filas)
+    else:st.caption('No hay diferencias en los campos visibles de este evento.')
+
+
 def historial(datos,kind):
     actor=revision.identidad();catalogo={a['id']:a for a in datos['assets'] if a['kind']==kind}
     opciones=sorted(catalogo,key=lambda i:revision.orden_nombre(catalogo[i]['name']))
@@ -172,14 +213,13 @@ def historial(datos,kind):
             for ev in eventos:
                 old=ev['antes']['record'];new=ev['despues']['record']
                 cambios.append({'Fecha':ev['Fecha'],'Usuario':ev['Usuario'],'Acción':ev['Acción'],'Motivo':ev['Motivo'],
-                  'Antes':descripcion(old),'Después':descripcion(new)})
+                  'antes':old,'despues':new})
                 if old:vistos.add((old['revision'],new['revision']))
             for ev in anteriores:
                 old=json.loads(ev['before_json']);new=json.loads(ev['after_json'])
                 if (old.get('revision'),new.get('revision')) not in vistos:
-                    cambios.append({'Fecha':ev['created'],'Usuario':ev['actor_label'],'Acción':'Corregir','Motivo':ev['reason'],'Antes':descripcion(old),'Después':descripcion(new)})
-            if cambios:revision.tabla(cambios)
-            else:st.caption('Este registro no tiene correcciones guardadas.')
+                    cambios.append({'Fecha':ev['created'],'Usuario':ev['actor_label'],'Acción':'Corregir','Motivo':ev['reason'],'antes':old,'despues':new})
+            mostrar_eventos(cambios,cid)
         except Exception as e:error(e)
     if snap['status'] and snap['status']['inactive']:
         st.info('Este equipo está oculto. Su historial se conserva; reactívalo para corregir.');return
