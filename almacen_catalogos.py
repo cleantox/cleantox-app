@@ -1,5 +1,6 @@
 """Edición de fichas existentes, exclusivamente en almacen_pruebas."""
 import json
+from decimal import Decimal
 import uuid
 import streamlit as st
 import almacen_revision as revision
@@ -53,7 +54,23 @@ def mostrar(datos):
         nuevo['presentation']=st.selectbox('Presentación',presentaciones,index=presentaciones.index(p['presentation']) if p['presentation'] in presentaciones else 0,format_func=lambda x:x or 'Sin presentación',disabled=tiene_historial,key='cat_presentation'+suf)
         u,f=unidad(nuevo)
         for k,label in [('minimum','Mínimo'),('target','Existencia mensual objetivo')]:
-            nuevo[k]=st.number_input(label+' ('+u+')',min_value=0.0,value=float(p[k]/f),step=0.1,key='cat_'+k+suf)*f
+            if k=='target':
+                from almacen_planeacion import consumo
+                from datetime import datetime
+                from zoneinfo import ZoneInfo
+                sugerencia=consumo(p,datos['products'],datos['movements'],datetime.now(ZoneInfo('America/Mexico_City')).date())
+                if sugerencia['meses']:
+                    st.caption(f"Consumo promedio: {sugerencia['cantidad']/Decimal(str(f)):g} {u} por mes · {sugerencia['meses']} meses completos ({sugerencia['desde']} a {sugerencia['hasta']}).")
+                    if st.button('Aplicar sugerencia al objetivo mensual',key='cat_sugerencia'+suf):
+                        st.session_state['cat_target'+suf]=float(max(float(sugerencia['cantidad']),nuevo['minimum'])/f)
+                    st.caption('Aplicar llena el campo y respeta el mínimo. El cambio solo se guarda con el motivo de edición y Guardar ficha DE PRUEBA.')
+                else:st.caption('Sin historial suficiente para sugerir el objetivo mensual: se requiere al menos un mes calendario completo registrado.')
+            clave='cat_'+k+suf
+            if clave not in st.session_state:st.session_state[clave]=float(p[k]/f)
+            numero=st.number_input(label+' ('+u+')',min_value=0.0,value=None,step=0.1,key=clave)
+            if numero is None:
+                st.warning('Completa el mínimo y el objetivo mensual antes de guardar.');return
+            nuevo[k]=numero*f
         nuevo['pack']=st.number_input('Contenido por envase ('+nuevo['unit']+')',min_value=0.0001,value=float(p['pack']),disabled=tiene_historial and p['presentation']=='Botella',key='cat_pack'+suf)
         nuevo['cost']=st.number_input('Costo por '+u+' (MXN)',min_value=0.0,value=float(p['cost']*f),key='cat_cost'+suf)/f
         if nuevo['presentation']=='Botella':

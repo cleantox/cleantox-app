@@ -76,6 +76,20 @@ def documento(o,lineas):
 
 def nueva(datos):
     actor=revision.identidad()
+    semilla=st.session_state.pop('_compra_precarga',None)
+    if semilla and semilla['actor']==actor:
+        producto=next((p for p in datos['products'] if p['id']==semilla['producto'] and p['presentation']!='Botella'),None)
+        ocultos={s['record_id'] for s in datos['catalog_status'] if s['entity']=='product' and s['inactive']}
+        if producto and producto['id'] not in ocultos:
+            suf=str(uuid.uuid4());st.session_state['_compra_version']=suf
+            st.session_state.pop('_compra_creada',None);st.session_state.pop('_compra_solicitud_crear',None)
+            u,f=pruebas.unidad(producto)
+            st.session_state['compra_proveedor'+suf]=semilla['proveedor']
+            st.session_state['compra_insumos'+suf]=[producto['id']]
+            st.session_state['_compra_defaults']={'version':suf,'producto':producto['id'],'cantidad':float(semilla['cantidad']/f),'costo':float(semilla['costo']*f)}
+            st.session_state['compra_nota'+suf]=semilla['nota']
+            st.info('Propuesta del plan mensual. Revisa proveedor, cantidad y costo antes de crear el borrador.')
+        else:st.warning('El insumo del plan ya no está disponible para comprar. Revisa la ficha.')
     resultado=st.session_state.get('_compra_creada')
     if resultado and resultado['actor']==actor:
         st.success('Esta orden de prueba ya quedó creada como Borrador.')
@@ -95,14 +109,16 @@ def nueva(datos):
     usar_fecha=st.checkbox('Capturar fecha esperada de entrega',key='compra_usar_fecha'+suf)
     esperada=st.date_input('Entrega esperada',value=dia,key='compra_esperada'+suf) if usar_fecha else None
     seleccion=st.multiselect('Insumos de la compra',list(catalogo),format_func=lambda x:catalogo[x]['name']+' · '+catalogo[x]['code'],max_selections=50,key='compra_insumos'+suf)
-    st.caption('Las botellas se rellenan con granel. Para comprarlas, selecciona el granel correspondiente.')
+    st.caption('Las botellas se rellenan con granel. Compra el granel correspondiente y registra el rellenado por separado.')
     lineas=[]
     for pid in seleccion:
         p=catalogo[pid];u,f=pruebas.unidad(p)
+        defaults=st.session_state.get('_compra_defaults',{})
+        precargado=defaults.get('version')==suf and defaults.get('producto')==pid
         with st.container(border=True):
             st.write(f"**{p['name']} · {p['code']}**")
-            n=st.number_input(f'Cantidad ({u})',min_value=0.001,value=1.0,step=0.1,key='compra_qty'+suf+pid)
-            costo=st.number_input(f'Costo por {u} (MXN)',min_value=0.0,value=float(p['cost']*f),step=1.0,key='compra_costo'+suf+pid)
+            n=st.number_input(f'Cantidad ({u})',min_value=0.001,value=defaults['cantidad'] if precargado else 1.0,step=0.1,key='compra_qty'+suf+pid)
+            costo=st.number_input(f'Costo por {u} (MXN)',min_value=0.0,value=defaults['costo'] if precargado else float(p['cost']*f),step=1.0,key='compra_costo'+suf+pid)
             lineas.append({'product_id':pid,'quantity':float(n)*f,'cost':float(costo)/f,'unit':p['unit'],'expected':p})
     nota=st.text_area('Observaciones de la orden',max_chars=500,key='compra_nota'+suf)
     st.write(f'**Total estimado MXN: ${importe(lineas):,.2f}**')
