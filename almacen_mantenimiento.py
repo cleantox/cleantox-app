@@ -1,0 +1,204 @@
+"""Revisiones, servicios y mantenimiento de equipos en pruebas."""
+from datetime import date,datetime
+from zoneinfo import ZoneInfo
+import json
+import uuid
+import streamlit as st
+import almacen_revision as revision
+import almacen_pruebas as pruebas
+from almacen_planeacion import csv_seguro
+
+
+def hoy():return datetime.now(ZoneInfo('America/Mexico_City')).date()
+
+
+def foto(equipo,registro=''):
+    with pruebas.conectar() as cn:
+        return cn.execute('SELECT almacen_pruebas.ver_mantenimiento(%s,%s,%s) r',(revision.identidad(),equipo,registro)).fetchone()['r']
+
+
+def guardar(v):
+    actor=revision.identidad();payload=json.dumps([actor,v],sort_keys=True,ensure_ascii=False)
+    req=st.session_state.get('_mant_solicitud')
+    if not req or req['payload']!=payload:
+        req={'id':str(uuid.uuid4()),'payload':payload};st.session_state['_mant_solicitud']=req
+    if 'resultado' in req:return req['resultado']
+    from psycopg.types.json import Jsonb
+    with pruebas.conectar(escritura=True) as cn:
+        r=cn.execute('SELECT almacen_pruebas.guardar_mantenimiento(%s,%s,%s,%s,%s,%s,%s) r',
+            (actor,req['id'],v['equipo'],v['registro'],Jsonb(v['esperado']),Jsonb(v['campos']),v['motivo'])).fetchone()['r']
+    req['resultado']=r;st.session_state['_mant_solicitud']=req
+    return r
+
+
+def error(e):
+    if getattr(e,'sqlstate','') in ('42P01','3F000','42883'):st.error('Falta ejecutar 08-mantenimiento-pruebas.sql en Supabase.')
+    else:pruebas.error_seguro(e)
+
+
+def es_mantenimiento(c):return c['maintenance']==1 or c['service_type'] in ('Mantenimiento','Servicio')
+
+
+def resumen(datos,kind):
+    ocultos={s['record_id'] for s in datos['catalog_status'] if s['entity']=='asset' and s['inactive']}
+    filas=[];hoy_iso=hoy().isoformat()
+    for a in sorted([a for a in datos['assets'] if a['kind']==kind and a['id'] not in ocultos],key=lambda a:revision.orden_nombre(a['name'])):
+        # Un registro futuro no determina el estado actual del equipo.
+        cs=sorted([c for c in datos['asset_checks'] if c['asset_id']==a['id'] and c['date']<=hoy_iso],key=lambda c:(c['date'],c['created'],c['id']),reverse=True)
+        ultimo=next(iter(cs),None);mant=next((c for c in cs if es_mantenimiento(c)),None)
+        ver=next((c for c in cs if c['service_type']=='Verificación'),None)
+        proxima=mant['due'] if mant else a['next_service'] if kind=='Camioneta' else ''
+        fila={'Equipo':a['name'],'Identificador':a['code'],'Estado':ultimo['state'] if ultimo else a['initial_state'] or 'Por verificar',
+          'Última revisión':ultimo['date'] if ultimo else '',
+          'Último mantenimiento':mant['date'] if mant else a['last_service'] if kind=='Camioneta' else '',
+          'Próximo mantenimiento':proxima,
+          'Mantenimiento pendiente':'Vencido' if proxima and proxima<hoy_iso else 'Hoy' if proxima==hoy_iso else 'Programado' if proxima else 'Sin fecha'}
+        if kind=='Camioneta':
+            fecha=ver['due'] if ver else a['verification_month']
+            fila.update({'Última verificación':ver['date'] if ver else '', 'Próxima verificación':fecha,
+                         'Resultado':ver['result'] if ver else a['verification_status'],'Vigencia':ver['expires'] if ver else ''})
+        filas.append(fila)
+    revision.tabla(filas)
+    st.caption('El estado proviene del registro más reciente por fecha. Servicios y registros marcados con mantenimiento determinan la última y próxima fecha de mantenimiento. Las fechas iniciales de la ficha se usan cuando no hay historial.')
+    if not filas:st.info('No hay equipos activos en este catálogo.')
+
+
+def campos_formulario(a,r,suf):
+    r=r or {'service_type':'Revisión','date':hoy().isoformat(),'state':'Funciona','due':'','work':'','responsible':'','cost':0,'kilometers':None,'result':'','expires':'','maintenance':0,'note':''}
+    tipos=['Revisión','Servicio','Mantenimiento']+(['Verificación'] if a['kind']=='Camioneta' else [])
+    tipo=st.selectbox('Tipo de registro',tipos,index=tipos.index(r['service_type']) if r['service_type'] in tipos else 0,key='mant_tipo'+suf)
+    fecha=st.date_input('Fecha del servicio / revisión',value=date.fromisoformat(r['date']),key='mant_fecha'+suf)
+    estado=st.selectbox('Estado del equipo',['Funciona','No funciona'],index=0 if r['state']=='Funciona' else 1,key='mant_estado'+suf)
+    usar_due=st.checkbox('Capturar próxima fecha',value=bool(r['due']),key='mant_usar_due'+suf)
+    due=st.date_input('Próxima verificación' if tipo=='Verificación' else 'Próximo mantenimiento',value=date.fromisoformat(r['due']) if r['due'] else fecha,key='mant_due'+suf) if usar_due else None
+    work=st.text_area('Trabajo realizado',value=r['work'],max_chars=1000,key='mant_work'+suf)
+    responsible=st.text_input('Responsable o taller',value=r['responsible'],max_chars=100,key='mant_resp'+suf)
+    costo=st.number_input('Costo (MXN)',min_value=0.0,value=float(r['cost']),step=1.0,key='mant_cost'+suf)
+    km=None;result='';expires=None
+    if a['kind']=='Camioneta':
+        usar_km=st.checkbox('Capturar kilometraje',value=r['kilometers'] is not None,key='mant_usar_km'+suf)
+        if usar_km:km=st.number_input('Kilometraje',min_value=0.0,value=float(r['kilometers'] or 0),step=1.0,key='mant_km'+suf)
+        if tipo=='Verificación':
+            result=st.text_input('Resultado de verificación',value=r['result'],max_chars=200,key='mant_result'+suf)
+            usar_exp=st.checkbox('Capturar vigencia de verificación',value=bool(r['expires']),key='mant_usar_exp'+suf)
+            if usar_exp:expires=st.date_input('Vigencia de verificación',value=date.fromisoformat(r['expires']) if r['expires'] else fecha,key='mant_exp'+suf)
+    if tipo=='Mantenimiento':
+        maintenance=True;st.caption('Este registro queda marcado como mantenimiento realizado.')
+    else:maintenance=st.checkbox('Se realizó mantenimiento',value=r['maintenance']==1,key='mant_maint'+suf)
+    note=st.text_area('Observaciones',value=r['note'],max_chars=500,key='mant_note'+suf)
+    invalid=(due is not None and due<fecha) or (expires is not None and expires<fecha) or fecha>hoy()
+    if fecha>hoy():st.warning('Registra el trabajo en la fecha en que se realizó. La próxima fecha puede ser futura.')
+    elif invalid:st.warning('Próxima fecha y vigencia no pueden ser anteriores al servicio.')
+    campos={'service_type':tipo,'date':fecha.isoformat(),'state':estado,'due':due.isoformat() if due else '',
+      'work':work,'responsible':responsible,'cost':float(costo),'kilometers':float(km) if km is not None else None,
+      'result':result,'expires':expires.isoformat() if expires else '', 'maintenance':1 if maintenance or tipo=='Mantenimiento' else 0,'note':note}
+    return campos,invalid or not work.strip() or not responsible.strip()
+
+
+def capturar(datos,kind):
+    actor=revision.identidad();recibo=st.session_state.get('_mant_guardado')
+    if recibo and recibo['actor']==actor and recibo['kind']==kind:
+        st.success('Este registro de prueba ya quedó guardado.');st.write(recibo['resumen'])
+        if st.button('Capturar otro registro',type='primary'):
+            for k in ('_mant_guardado','_mant_edicion','_mant_solicitud'):st.session_state.pop(k,None)
+            st.rerun()
+        return
+    ocultos={s['record_id'] for s in datos['catalog_status'] if s['entity']=='asset' and s['inactive']}
+    activos=sorted([a for a in datos['assets'] if a['kind']==kind and a['id'] not in ocultos],key=lambda a:revision.orden_nombre(a['name']))
+    if not activos:st.info('Agrega o reactiva un equipo antes de registrar.');return
+    porid={a['id']:a for a in activos}
+    aid=st.selectbox('Equipo de prueba',list(porid),format_func=lambda x:porid[x]['name']+' · '+porid[x]['code'],key='mant_equipo'+kind)
+    if st.button('Abrir nuevo registro'):
+        try:
+            st.session_state['_mant_edicion']={'actor':actor,'equipo':aid,'registro':'','foto':foto(aid),'version':str(uuid.uuid4())}
+            st.session_state.pop('_mant_solicitud',None)
+        except Exception as e:error(e)
+    ed=st.session_state.get('_mant_edicion')
+    if not ed or ed['actor']!=actor or ed['equipo']!=aid or ed['registro']!='':return
+    a=ed['foto']['asset'];campos,bloqueado=campos_formulario(a,None,ed['version'])
+    if st.button('Guardar revisión DE PRUEBA',type='primary',disabled=bloqueado):
+        try:guardar({'equipo':aid,'registro':'','esperado':ed['foto'],'campos':campos,'motivo':'Registro de '+campos['service_type'].lower()})
+        except Exception as e:error(e)
+        else:
+            st.session_state['_mant_guardado']={'actor':actor,'kind':kind,'resumen':a['name']+' · '+campos['service_type']+' · '+campos['state']}
+            st.session_state.pop('_mant_edicion',None);st.rerun()
+
+
+def descripcion(r):
+    if not r:return 'Sin registro'
+    labels={'date':'Fecha','service_type':'Tipo','state':'Estado','work':'Trabajo','responsible':'Responsable / taller',
+            'cost':'Costo MXN','kilometers':'Kilometraje','maintenance':'Se realizó mantenimiento','due':'Próxima fecha',
+            'result':'Resultado de verificación','expires':'Vigencia','note':'Observaciones'}
+    return '\n'.join(label+': '+('Sí' if r.get(k)==1 else 'No') if k=='maintenance' else label+': '+str(r.get(k) if r.get(k) is not None else 'Sin dato')
+                     for k,label in labels.items())
+
+
+def historial(datos,kind):
+    actor=revision.identidad();catalogo={a['id']:a for a in datos['assets'] if a['kind']==kind}
+    opciones=sorted(catalogo,key=lambda i:revision.orden_nombre(catalogo[i]['name']))
+    aid=st.selectbox('Equipo del historial',['']+opciones,format_func=lambda x:catalogo[x]['name']+' · '+catalogo[x]['code'] if x else 'Todos (incluye ocultos)',key='mant_hist_equipo'+kind)
+    filtrar=st.checkbox('Filtrar por fechas',key='mant_filtrar'+kind)
+    desde=hasta=None
+    if filtrar:
+        desde=st.date_input('Desde',value=hoy().replace(day=1),key='mant_desde'+kind)
+        hasta=st.date_input('Hasta',value=hoy(),key='mant_hasta'+kind)
+        if desde>hasta:st.warning('Desde no puede ser posterior a Hasta.');return
+    rows=sorted([c for c in datos['asset_checks'] if c['asset_id'] in catalogo and (not aid or c['asset_id']==aid) and (desde is None or c['date']>=desde.isoformat()) and (hasta is None or c['date']<=hasta.isoformat())],key=lambda c:(c['date'],c['created'],c['id']),reverse=True)
+    filas=[]
+    for c in rows:
+        a=catalogo[c['asset_id']]
+        filas.append({'Fecha':c['date'],'Equipo':a['name'],'Identificador':a['code'],'Tipo':c['service_type'],'Estado':c['state'],
+          'Trabajo':c['work'],'Responsable / taller':c['responsible'],'Costo MXN':c['cost'],'Kilometraje':c['kilometers'],
+          'Resultado verificación':c['result'],'Vigencia':c['expires'],'Próxima fecha':c['due'],'Observaciones':c['note'],'Revisión':c['revision']})
+    revision.tabla(filas)
+    st.download_button('Descargar historial de prueba (CSV)',data=csv_seguro(filas),file_name='cleantox-mantenimiento-PRUEBA-'+kind+'.csv',mime='text/csv')
+    if not rows:st.info('Sin registros para estos filtros.');return
+    porid={c['id']:c for c in rows}
+    cid=st.selectbox('Registro para consultar o corregir',list(porid),format_func=lambda x:porid[x]['date']+' · '+catalogo[porid[x]['asset_id']]['code']+' · '+porid[x]['service_type']+' · '+x[:16],key='mant_hist_id'+kind)
+    if st.button('Abrir registro e historial'):
+        try:
+            aid_reg=porid[cid]['asset_id']
+            st.session_state['_mant_correccion']={'actor':actor,'equipo':aid_reg,'registro':cid,'foto':foto(aid_reg,cid),'version':str(uuid.uuid4())}
+        except Exception as e:error(e)
+    ed=st.session_state.get('_mant_correccion')
+    if not ed or ed['actor']!=actor or ed['registro']!=cid:return
+    snap=ed['foto'];a=snap['asset'];r=snap['record']
+    with st.expander('Historial de creación y correcciones',expanded=True):
+        try:
+            with pruebas.conectar() as cn:
+                eventos=cn.execute('SELECT creado AS "Fecha",actor AS "Usuario",accion AS "Acción",motivo AS "Motivo",antes,despues FROM almacen_pruebas._mantenimiento_eventos WHERE registro=%s ORDER BY creado DESC,id',(cid,)).fetchall()
+                anteriores=cn.execute("SELECT created,actor_label,reason,before_json,after_json FROM almacen_pruebas.log_corrections WHERE entity='asset_check' AND record_id=%s ORDER BY created DESC,id",(cid,)).fetchall()
+            cambios=[];vistos=set()
+            for ev in eventos:
+                old=ev['antes']['record'];new=ev['despues']['record']
+                cambios.append({'Fecha':ev['Fecha'],'Usuario':ev['Usuario'],'Acción':ev['Acción'],'Motivo':ev['Motivo'],
+                  'Antes':descripcion(old),'Después':descripcion(new)})
+                if old:vistos.add((old['revision'],new['revision']))
+            for ev in anteriores:
+                old=json.loads(ev['before_json']);new=json.loads(ev['after_json'])
+                if (old.get('revision'),new.get('revision')) not in vistos:
+                    cambios.append({'Fecha':ev['created'],'Usuario':ev['actor_label'],'Acción':'Corregir','Motivo':ev['reason'],'Antes':descripcion(old),'Después':descripcion(new)})
+            if cambios:revision.tabla(cambios)
+            else:st.caption('Este registro no tiene correcciones guardadas.')
+        except Exception as e:error(e)
+    if snap['status'] and snap['status']['inactive']:
+        st.info('Este equipo está oculto. Su historial se conserva; reactívalo para corregir.');return
+    st.subheader('Corregir registro de prueba')
+    campos,bloqueado=campos_formulario(a,r,ed['version'])
+    motivo=st.text_area('Motivo de la corrección',max_chars=500,key='mant_razon'+ed['version'])
+    if st.button('Guardar corrección de revisión DE PRUEBA',type='primary',disabled=bloqueado or not motivo.strip()):
+        try:guardar({'equipo':a['id'],'registro':cid,'esperado':snap,'campos':campos,'motivo':motivo})
+        except Exception as e:error(e)
+        else:
+            st.session_state.pop('_mant_correccion',None)
+            st.session_state['_prueba_flash']='Corrección de revisión guardada con historial, solo en pruebas.';st.rerun()
+
+
+def mostrar(datos):
+    revision.identidad();st.subheader('Mantenimiento y revisiones de prueba')
+    grupo=st.radio('Equipos',['Máquinas','Vehículos'],horizontal=True,key='mant_grupo');kind='Máquina' if grupo=='Máquinas' else 'Camioneta'
+    modo=st.radio('Mantenimiento',['Resumen de equipos','Nuevo registro','Historial / corregir'],horizontal=True,key='mant_modo')
+    st.caption('Servicios y revisiones realizados. Los recorridos y bitácoras diarias se registran por separado.')
+    if modo=='Resumen de equipos':resumen(datos,kind)
+    elif modo=='Nuevo registro':capturar(datos,kind)
+    else:historial(datos,kind)
