@@ -129,14 +129,14 @@ def nuevo(datos):
     actual=saldo(datos,pid)
     if botella:
         st.write(_fechas_visible(f"Existencia de prueba: **{actual/p['pack']:g} botellas de {p['pack']:g} {p['unit']}**."))
-        n=st.number_input('Número de botellas',min_value=1,step=1,value=1,key='prueba_cantidad_botellas')
+        n=st.number_input('Número de botellas',min_value=1,step=1,value=None if 'prueba_cantidad_botellas' in st.session_state else 1,key='prueba_cantidad_botellas')
         q=n*p['pack']
     else:
         st.write(_fechas_visible(f'Existencia de prueba: **{actual/factor:g} {u}**.'))
-        n=st.number_input(f'Cantidad ({u})',min_value=0.001,step=0.1,value=1.0,key='prueba_cantidad_base')
+        n=st.number_input(f'Cantidad ({u})',min_value=0.001,step=0.1,value=None if 'prueba_cantidad_base' in st.session_state else 1.0,key='prueba_cantidad_base')
         q=n*factor
     fecha=st.date_input('Fecha',value=datetime.now(ZoneInfo('America/Mexico_City')).date(),key='prueba_fecha', format="DD/MM/YYYY")
-    nota=st.text_input('Motivo o referencia',value='Prueba de movimiento',max_chars=500,key='prueba_nota')
+    nota=st.text_input('Motivo o referencia',value=None if 'prueba_nota' in st.session_state else 'Prueba de movimiento',max_chars=500,key='prueba_nota')
     costo=0.0
     bloqueado=False
     if botella and tipo=='Entrada':
@@ -235,6 +235,11 @@ def editar(datos):
 def mostrar():
     try:revision.identidad()
     except PermissionError as e:st.error(_fechas_visible(str(e)));return
+    if st.query_params.get('producto'):
+        from urllib.parse import urlencode
+        st.session_state['_qr_enlace']='https://cleantox-servicios.streamlit.app/?'+urlencode({'producto':st.query_params['producto'],'porcion':st.query_params.get('porcion','0')})
+        st.session_state['almacen_modo']='Pruebas de movimientos'
+        for k in ('producto','porcion'):st.query_params.pop(k,None)
     modo=st.radio('Almacén',['Revisión del respaldo','Pruebas de movimientos'],horizontal=True,key='almacen_modo')
     if modo=='Revisión del respaldo':
         revision.mostrar();return
@@ -245,7 +250,9 @@ def mostrar():
     try:
         with st.spinner('Leyendo datos de prueba…'):datos=datos_pruebas()
     except Exception as e:error_seguro(e);return
-    accion=st.selectbox('Acción',['Nuevo movimiento','Editar movimiento','Conteo físico','Compras','Planeación mensual','Mantenimiento y revisiones','Bitácoras diarias','Resumen y reportes','Existencias de prueba','Editar catálogos','Altas de catálogos','Ocultar / reactivar'],key='prueba_accion')
+    import almacen_qr
+    almacen_qr.preparar_navegacion(datos)
+    accion=st.selectbox('Acción',['Nuevo movimiento','Editar movimiento','Conteo físico','Compras','Planeación mensual','Mantenimiento y revisiones','Bitácoras diarias','Resumen y reportes','Lector QR y etiquetas','Existencias de prueba','Editar catálogos','Altas de catálogos','Ocultar / reactivar'],key='prueba_accion')
     if accion=='Nuevo movimiento':nuevo(datos)
     elif accion=='Editar movimiento':editar(datos)
     elif accion=='Conteo físico':
@@ -266,6 +273,8 @@ def mostrar():
     elif accion=='Resumen y reportes':
         import almacen_reportes
         almacen_reportes.mostrar(datos)
+    elif accion=='Lector QR y etiquetas':
+        almacen_qr.mostrar(datos)
     elif accion=='Editar catálogos':
         import almacen_catalogos
         almacen_catalogos.mostrar(datos)
