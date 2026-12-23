@@ -1,4 +1,5 @@
 """Edición de fichas existentes, exclusivamente en almacen_pruebas."""
+from formato_fechas import visible as _fechas_visible, etiqueta as _fechas_etiqueta
 import json
 from decimal import Decimal
 import uuid
@@ -31,15 +32,15 @@ def mostrar(datos):
     kind={'Máquinas':'Máquina','Accesorios':'Accesorio','Vehículos':'Camioneta'}.get(grupo)
     ocultos={s['record_id'] for s in datos['catalog_status'] if s['entity']==entidad and s['inactive']}
     filas=sorted([x for x in origen if x['id'] not in ocultos and (entidad=='product' or x['kind']==kind)],key=lambda x:revision.orden_nombre(x['name']))
-    if not filas:st.info('Sin fichas activas.');return
+    if not filas:st.info(_fechas_visible('Sin fichas activas.'));return
     porid={x['id']:x for x in filas}
-    rid=st.selectbox('Ficha que deseas editar',list(porid),format_func=lambda x:porid[x]['name']+' · '+porid[x]['code'],key='catalogo_id_'+grupo)
+    rid=st.selectbox('Ficha que deseas editar',list(porid),format_func=_fechas_etiqueta(lambda x:porid[x]['name']+' · '+porid[x]['code']),key='catalogo_id_'+grupo)
     if st.button('Abrir ficha para editar'):
         st.session_state['_catalogo_ficha']={'entidad':entidad,'id':rid,'antes':dict(porid[rid]),'version':str(uuid.uuid4())}
     ed=st.session_state.get('_catalogo_ficha')
     if not ed or ed['id']!=rid or ed['entidad']!=entidad:return
     p=ed['antes'];suf=ed['version'];nuevo=dict(p)
-    st.caption('Esta edición modifica la ficha de prueba. No cambia movimientos ni existencias de insumos.')
+    st.caption(_fechas_visible('Esta edición modifica la ficha de prueba. No cambia movimientos ni existencias de insumos.'))
     campos=['name','code','brand','supplier','location'] if entidad=='product' else ['name','code','brand','model','shelf','serial','purchase_date','initial_state','initial_note','last_service','next_service']
     if grupo=='Vehículos':campos+=['subbrand','tax_status','verification_month','verification_status']
     for k in campos:
@@ -51,7 +52,7 @@ def mostrar(datos):
         unidades=['ml','g'] if nuevo['category']=='Líquidos' else ['pieza','par','paquete','rollo','bolsa','g','kg']
         nuevo['unit']=st.selectbox('Unidad base',unidades,index=unidades.index(p['unit']) if p['unit'] in unidades else 0,disabled=tiene_historial,key='cat_unit'+suf)
         presentaciones=['','Granel','Botella'] if nuevo['category']=='Líquidos' else ['']
-        nuevo['presentation']=st.selectbox('Presentación',presentaciones,index=presentaciones.index(p['presentation']) if p['presentation'] in presentaciones else 0,format_func=lambda x:x or 'Sin presentación',disabled=tiene_historial,key='cat_presentation'+suf)
+        nuevo['presentation']=st.selectbox('Presentación',presentaciones,index=presentaciones.index(p['presentation']) if p['presentation'] in presentaciones else 0,format_func=_fechas_etiqueta(lambda x:x or 'Sin presentación'),disabled=tiene_historial,key='cat_presentation'+suf)
         u,f=unidad(nuevo)
         for k,label in [('minimum','Mínimo'),('target','Existencia mensual objetivo')]:
             if k=='target':
@@ -60,16 +61,16 @@ def mostrar(datos):
                 from zoneinfo import ZoneInfo
                 sugerencia=consumo(p,datos['products'],datos['movements'],datetime.now(ZoneInfo('America/Mexico_City')).date())
                 if sugerencia['meses']:
-                    st.caption(f"Consumo promedio: {sugerencia['cantidad']/Decimal(str(f)):g} {u} por mes · {sugerencia['meses']} meses completos ({sugerencia['desde']} a {sugerencia['hasta']}).")
+                    st.caption(_fechas_visible(f"Consumo promedio: {sugerencia['cantidad']/Decimal(str(f)):g} {u} por mes · {sugerencia['meses']} meses completos ({sugerencia['desde']} a {sugerencia['hasta']})."))
                     if st.button('Aplicar sugerencia al objetivo mensual',key='cat_sugerencia'+suf):
                         st.session_state['cat_target'+suf]=float(max(float(sugerencia['cantidad']),nuevo['minimum'])/f)
-                    st.caption('Aplicar llena el campo y respeta el mínimo. El cambio solo se guarda con el motivo de edición y Guardar ficha DE PRUEBA.')
-                else:st.caption('Sin historial suficiente para sugerir el objetivo mensual: se requiere al menos un mes calendario completo registrado.')
+                    st.caption(_fechas_visible('Aplicar llena el campo y respeta el mínimo. El cambio solo se guarda con el motivo de edición y Guardar ficha DE PRUEBA.'))
+                else:st.caption(_fechas_visible('Sin historial suficiente para sugerir el objetivo mensual: se requiere al menos un mes calendario completo registrado.'))
             clave='cat_'+k+suf
             if clave not in st.session_state:st.session_state[clave]=float(p[k]/f)
             numero=st.number_input(label+' ('+u+')',min_value=0.0,value=None,step=0.1,key=clave)
             if numero is None:
-                st.warning('Completa el mínimo y el objetivo mensual antes de guardar.');return
+                st.warning(_fechas_visible('Completa el mínimo y el objetivo mensual antes de guardar.'));return
             nuevo[k]=numero*f
         nuevo['pack']=st.number_input('Contenido por envase ('+nuevo['unit']+')',min_value=0.0001,value=float(p['pack']),disabled=tiene_historial and p['presentation']=='Botella',key='cat_pack'+suf)
         nuevo['cost']=st.number_input('Costo por '+u+' (MXN)',min_value=0.0,value=float(p['cost']*f),key='cat_cost'+suf)/f
@@ -78,9 +79,9 @@ def mostrar(datos):
             opciones=list(fuentes)
             if p['bulk_product_id'] and p['bulk_product_id'] not in opciones:opciones.append(p['bulk_product_id'])
             if opciones:
-                nuevo['bulk_product_id']=st.selectbox('Insumo a granel asociado',opciones,index=opciones.index(p['bulk_product_id']) if p['bulk_product_id'] in opciones else 0,format_func=lambda x:fuentes[x]['name'] if x in fuentes else 'Granel actual no disponible',disabled=any(m['product_id']==rid and m['transfer_id'] for m in datos['movements']),key='cat_bulk'+suf)
+                nuevo['bulk_product_id']=st.selectbox('Insumo a granel asociado',opciones,index=opciones.index(p['bulk_product_id']) if p['bulk_product_id'] in opciones else 0,format_func=_fechas_etiqueta(lambda x:fuentes[x]['name'] if x in fuentes else 'Granel actual no disponible'),disabled=any(m['product_id']==rid and m['transfer_id'] for m in datos['movements']),key='cat_bulk'+suf)
         else:nuevo['bulk_product_id']=''
-        if tiene_historial:st.info('La unidad y presentación se conservan por su historial. Para cambiar el contenido de una botella se necesita otra presentación y un reenvasado.')
+        if tiene_historial:st.info(_fechas_visible('La unidad y presentación se conservan por su historial. Para cambiar el contenido de una botella se necesita otra presentación y un reenvasado.'))
     elif grupo=='Accesorios':
         nuevo['quantity']=st.number_input('Cantidad total',min_value=0,value=int(p['quantity']),step=1,key='cat_qty'+suf)
         nuevo['repair_quantity']=st.number_input('Cantidad por reparar',min_value=0,value=int(p['repair_quantity']),step=1,key='cat_repair'+suf)
@@ -88,10 +89,10 @@ def mostrar(datos):
         maquinas={a['id']:a for a in datos['assets'] if a['kind']=='Máquina' and a['id'] not in inactivos}
         prev=json.loads(p['machine_ids']) or ([p['machine_id']] if p['machine_id'] else [])
         opciones=list(dict.fromkeys(list(maquinas)+prev))
-        elegidas=st.multiselect('Máquinas asociadas',opciones,default=prev,format_func=lambda x:maquinas[x]['name']+' · '+maquinas[x]['code'] if x in maquinas else 'Máquina actual no disponible',key='cat_machines'+suf)
+        elegidas=st.multiselect('Máquinas asociadas',opciones,default=prev,format_func=_fechas_etiqueta(lambda x:maquinas[x]['name']+' · '+maquinas[x]['code'] if x in maquinas else 'Máquina actual no disponible'),key='cat_machines'+suf)
         nuevo['machine_ids']=json.dumps(elegidas,separators=(',',':'),ensure_ascii=False)
         nuevo['machine_id']=''
-        st.caption('Disponible = cantidad total menos cantidad por reparar.')
+        st.caption(_fechas_visible('Disponible = cantidad total menos cantidad por reparar.'))
     motivo=st.text_area('Motivo de la edición de ficha',max_chars=500,key='cat_reason'+suf)
     cambios={k:v for k,v in nuevo.items() if v!=p[k]}
     if cambios:

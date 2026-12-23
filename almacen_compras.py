@@ -1,4 +1,5 @@
 """Órdenes y recepción completa de compras en pruebas."""
+from formato_fechas import visible as _fechas_visible, etiqueta as _fechas_etiqueta
 from datetime import date,datetime
 from decimal import Decimal,ROUND_HALF_UP
 from zoneinfo import ZoneInfo
@@ -48,7 +49,7 @@ def ejecutar(accion,valores):
 
 def error(e):
     if getattr(e,'sqlstate','') in ('42P01','3F000','42883'):
-        st.error('Falta ejecutar 06-compras-pruebas.sql en Supabase.')
+        st.error(_fechas_visible('Falta ejecutar 06-compras-pruebas.sql en Supabase.'))
     else:pruebas.error_seguro(e)
 
 
@@ -63,7 +64,7 @@ def filas_visibles(lineas):
 
 
 def documento(o,lineas):
-    esc=lambda v:escape(str(v),quote=True)
+    esc=lambda v:escape(str(_fechas_visible(v)),quote=True)
     tabla=''.join('<tr>'+''.join('<td>'+esc(v)+'</td>' for v in fila.values())+'</tr>' for fila in filas_visibles(lineas))
     cabecera=''.join('<th>'+esc(v)+'</th>' for v in ['Identificador','Insumo','Marca','Cantidad','Unidad','Costo unitario MXN','Importe MXN'])
     return f'''<!doctype html><html lang="es"><meta charset="utf-8"><title>{esc(o['number'])}</title>
@@ -88,13 +89,13 @@ def nueva(datos):
             st.session_state['compra_insumos'+suf]=[producto['id']]
             st.session_state['_compra_defaults']={'version':suf,'producto':producto['id'],'cantidad':float(semilla['cantidad']/f),'costo':float(semilla['costo']*f)}
             st.session_state['compra_nota'+suf]=semilla['nota']
-            st.info('Propuesta del plan mensual. Revisa proveedor, cantidad y costo antes de crear el borrador.')
-        else:st.warning('El insumo del plan ya no está disponible para comprar. Revisa la ficha.')
+            st.info(_fechas_visible('Propuesta del plan mensual. Revisa proveedor, cantidad y costo antes de crear el borrador.'))
+        else:st.warning(_fechas_visible('El insumo del plan ya no está disponible para comprar. Revisa la ficha.'))
     resultado=st.session_state.get('_compra_creada')
     if resultado and resultado['actor']==actor:
-        st.success('Esta orden de prueba ya quedó creada como Borrador.')
-        st.write(resultado['numero'])
-        st.caption('Crear la orden no cambia existencias. Consulta la orden para autorizarla y recibirla.')
+        st.success(_fechas_visible('Esta orden de prueba ya quedó creada como Borrador.'))
+        st.write(_fechas_visible(resultado['numero']))
+        st.caption(_fechas_visible('Crear la orden no cambia existencias. Consulta la orden para autorizarla y recibirla.'))
         if st.button('Crear otra orden de prueba',type='primary'):
             st.session_state.pop('_compra_creada',None);st.session_state.pop('_compra_solicitud_crear',None)
             st.session_state['_compra_version']=str(uuid.uuid4());st.rerun()
@@ -102,29 +103,29 @@ def nueva(datos):
     suf=st.session_state.setdefault('_compra_version',str(uuid.uuid4()))
     ocultos={s['record_id'] for s in datos['catalog_status'] if s['entity']=='product' and s['inactive']}
     productos=sorted([p for p in datos['products'] if p['id'] not in ocultos and p['presentation']!='Botella'],key=lambda p:revision.orden_nombre(p['name']))
-    if not productos:st.info('Agrega un insumo activo para crear la orden.');return
+    if not productos:st.info(_fechas_visible('Agrega un insumo activo para crear la orden.'));return
     catalogo={p['id']:p for p in productos}
     proveedor=st.text_input('Proveedor',max_chars=100,key='compra_proveedor'+suf)
-    dia=st.date_input('Fecha de la orden',value=hoy(),key='compra_fecha'+suf)
+    dia=st.date_input('Fecha de la orden',value=hoy(),key='compra_fecha'+suf, format="DD/MM/YYYY")
     usar_fecha=st.checkbox('Capturar fecha esperada de entrega',key='compra_usar_fecha'+suf)
-    esperada=st.date_input('Entrega esperada',value=dia,key='compra_esperada'+suf) if usar_fecha else None
-    seleccion=st.multiselect('Insumos de la compra',list(catalogo),format_func=lambda x:catalogo[x]['name']+' · '+catalogo[x]['code'],max_selections=50,key='compra_insumos'+suf)
-    st.caption('Las botellas se rellenan con granel. Compra el granel correspondiente y registra el rellenado por separado.')
+    esperada=st.date_input('Entrega esperada',value=dia,key='compra_esperada'+suf, format="DD/MM/YYYY") if usar_fecha else None
+    seleccion=st.multiselect('Insumos de la compra',list(catalogo),format_func=_fechas_etiqueta(lambda x:catalogo[x]['name']+' · '+catalogo[x]['code']),max_selections=50,key='compra_insumos'+suf)
+    st.caption(_fechas_visible('Las botellas se rellenan con granel. Compra el granel correspondiente y registra el rellenado por separado.'))
     lineas=[]
     for pid in seleccion:
         p=catalogo[pid];u,f=pruebas.unidad(p)
         defaults=st.session_state.get('_compra_defaults',{})
         precargado=defaults.get('version')==suf and defaults.get('producto')==pid
         with st.container(border=True):
-            st.write(f"**{p['name']} · {p['code']}**")
+            st.write(_fechas_visible(f"**{p['name']} · {p['code']}**"))
             n=st.number_input(f'Cantidad ({u})',min_value=0.001,value=defaults['cantidad'] if precargado else 1.0,step=0.1,key='compra_qty'+suf+pid)
             costo=st.number_input(f'Costo por {u} (MXN)',min_value=0.0,value=defaults['costo'] if precargado else float(p['cost']*f),step=1.0,key='compra_costo'+suf+pid)
             lineas.append({'product_id':pid,'quantity':float(n)*f,'cost':float(costo)/f,'unit':p['unit'],'expected':p})
     nota=st.text_area('Observaciones de la orden',max_chars=500,key='compra_nota'+suf)
-    st.write(f'**Total estimado MXN: ${importe(lineas):,.2f}**')
-    st.caption('Captura costos con impuestos incluidos cuando corresponda. El total es la suma de cantidad por costo de cada insumo.')
+    st.write(_fechas_visible(f'**Total estimado MXN: ${importe(lineas):,.2f}**'))
+    st.caption(_fechas_visible('Captura costos con impuestos incluidos cuando corresponda. El total es la suma de cantidad por costo de cada insumo.'))
     invalida=esperada is not None and esperada<dia
-    if invalida:st.warning('La entrega esperada no puede ser anterior a la orden.')
+    if invalida:st.warning(_fechas_visible('La entrega esperada no puede ser anterior a la orden.'))
     if st.button('Crear orden DE PRUEBA',type='primary',disabled=not proveedor.strip() or not lineas or invalida):
         try:r=ejecutar('crear',{'proveedor':proveedor,'fecha':dia.isoformat(),'esperada':esperada.isoformat() if esperada else '', 'nota':nota,'lineas':lineas})
         except Exception as e:error(e)
@@ -135,12 +136,12 @@ def nueva(datos):
 def consultar(datos):
     actor=revision.identidad()
     orders=sorted(datos['purchase_orders'],key=lambda o:(o['date'],o['created'],o['id']),reverse=True)
-    if not orders:st.info('Todavía no hay órdenes de prueba.');return
+    if not orders:st.info(_fechas_visible('Todavía no hay órdenes de prueba.'));return
     filtro=st.selectbox('Estado de las órdenes',['Todos','Borrador','Enviada','Recibida','Cancelada'],key='compra_filtro')
     orders=[o for o in orders if filtro=='Todos' or o['status']==filtro]
-    if not orders:st.info('No hay órdenes con ese estado.');return
+    if not orders:st.info(_fechas_visible('No hay órdenes con ese estado.'));return
     catalogo={o['id']:o for o in orders}
-    oid=st.selectbox('Orden de prueba',list(catalogo),format_func=lambda x:catalogo[x]['number']+' · '+catalogo[x]['supplier']+' · '+catalogo[x]['status'],key='compra_orden')
+    oid=st.selectbox('Orden de prueba',list(catalogo),format_func=_fechas_etiqueta(lambda x:catalogo[x]['number']+' · '+catalogo[x]['supplier']+' · '+catalogo[x]['status']),key='compra_orden')
     if st.button('Abrir / actualizar orden'):
         try:
             st.session_state['_compra_abierta']={'actor':actor,'id':oid,'foto':foto(oid),'version':str(uuid.uuid4())}
@@ -148,25 +149,25 @@ def consultar(datos):
     ed=st.session_state.get('_compra_abierta')
     if not ed or ed['actor']!=actor or ed['id']!=oid:return
     snap=ed['foto'];o=snap['order'];ls=snap['lines'];suf=ed['version']
-    st.write(f"**{o['number']} · {o['status']}**")
-    st.write(f"Proveedor: {o['supplier']} · Fecha: {o['date']} · Entrega esperada: {o['expected'] or 'Sin fecha'}")
-    revision.tabla(filas_visibles(ls));st.write(f'**Total MXN: ${importe(ls):,.2f}**')
-    if o['note']:st.write(o['note'])
+    st.write(_fechas_visible(f"**{o['number']} · {o['status']}**"))
+    st.write(_fechas_visible(f"Proveedor: {o['supplier']} · Fecha: {o['date']} · Entrega esperada: {o['expected'] or 'Sin fecha'}"))
+    revision.tabla(filas_visibles(ls));st.write(_fechas_visible(f'**Total MXN: ${importe(ls):,.2f}**'))
+    if o['note']:st.write(_fechas_visible(o['note']))
     st.download_button('Descargar orden para imprimir',data=documento(o,ls),file_name=o['number']+'-PRUEBA.html',mime='text/html',key='compra_doc'+suf)
-    st.caption('Abre el archivo descargado en tu navegador y usa Imprimir.')
-    if o['status']=='Recibida':st.success(f"Orden recibida el {o['received_date']}. Sus entradas ya están registradas.")
-    elif o['status']=='Cancelada':st.info('Orden cancelada. No se registran entradas.')
+    st.caption(_fechas_visible('Abre el archivo descargado en tu navegador y usa Imprimir.'))
+    if o['status']=='Recibida':st.success(_fechas_visible(f"Orden recibida el {o['received_date']}. Sus entradas ya están registradas."))
+    elif o['status']=='Cancelada':st.info(_fechas_visible('Orden cancelada. No se registran entradas.'))
     else:
         admin=revision.permiso(actor)=='administrador'
         if admin:
             opciones=['Autorizar y marcar Enviada','Cancelar orden'] if o['status']=='Borrador' else ['Registrar recepción completa','Cancelar orden']
         else:opciones=['Registrar recepción completa'] if o['status']=='Enviada' else []
-        if not opciones:st.info('El administrador debe autorizar esta orden para poder recibirla.')
+        if not opciones:st.info(_fechas_visible('El administrador debe autorizar esta orden para poder recibirla.'))
         else:
             accion=st.selectbox('Qué deseas hacer',opciones,key='compra_transicion'+suf)
             if accion=='Registrar recepción completa':
-                st.warning('Confirma solo si recibiste todos los renglones completos y no los registraste antes como entradas manuales. Si la entrega está incompleta, conserva la orden abierta hasta aclararla con el administrador.')
-                dia=st.date_input('Fecha de recepción',value=max(hoy(),date.fromisoformat(o['date'])),key='compra_recfecha'+suf)
+                st.warning(_fechas_visible('Confirma solo si recibiste todos los renglones completos y no los registraste antes como entradas manuales. Si la entrega está incompleta, conserva la orden abierta hasta aclararla con el administrador.'))
+                dia=st.date_input('Fecha de recepción',value=max(hoy(),date.fromisoformat(o['date'])),key='compra_recfecha'+suf, format="DD/MM/YYYY")
                 ref=st.text_input('Factura o referencia de recepción',max_chars=500,key='compra_referencia'+suf)
                 confirmar=st.checkbox('Recibí la compra completa y no la registré como entrada manual',key='compra_confirmar'+suf)
                 if st.button('Recibir compra DE PRUEBA',type='primary',disabled=not confirmar or not ref.strip() or dia<date.fromisoformat(o['date'])):
@@ -188,7 +189,7 @@ def consultar(datos):
             with pruebas.conectar() as cn:
                 filas=cn.execute('SELECT creado AS "Fecha",actor AS "Usuario",accion AS "Acción",referencia AS "Referencia o motivo" FROM almacen_pruebas._orden_eventos WHERE orden=%s ORDER BY creado,id',(oid,)).fetchall()
             if filas:revision.tabla(filas)
-            else:st.caption('No hay eventos nuevos para esta orden.')
+            else:st.caption(_fechas_visible('No hay eventos nuevos para esta orden.'))
         except Exception as e:error(e)
 
 

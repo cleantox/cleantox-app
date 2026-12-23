@@ -1,4 +1,5 @@
 """Altas y cambios de estado en pruebas; nunca elimina fichas ni movimientos."""
+from formato_fechas import visible as _fechas_visible, etiqueta as _fechas_etiqueta
 import json
 import uuid
 import streamlit as st
@@ -59,9 +60,9 @@ def alta(datos):
             graneles=sorted([p for p in datos['products'] if p['presentation']=='Granel' and p['unit']==campos['unit'] and p['id'] not in ocultos],key=lambda x:revision.orden_nombre(x['name']))
             porid={p['id']:p for p in graneles}
             if porid:
-                campos['bulk_product_id']=st.selectbox('Granel asociado',list(porid),format_func=lambda x:porid[x]['name']+' · '+porid[x]['code'],key='alta_granel'+suf+campos['unit'])
-            else:st.warning('Primero da de alta un granel compatible.');bloqueado=True
-        st.info('El insumo se crea con saldo cero. Registra después su Entrada en Nuevo movimiento. Las entradas de botellas descuentan del granel; las devoluciones solo suman botellas.')
+                campos['bulk_product_id']=st.selectbox('Granel asociado',list(porid),format_func=_fechas_etiqueta(lambda x:porid[x]['name']+' · '+porid[x]['code']),key='alta_granel'+suf+campos['unit'])
+            else:st.warning(_fechas_visible('Primero da de alta un granel compatible.'));bloqueado=True
+        st.info(_fechas_visible('El insumo se crea con saldo cero. Registra después su Entrada en Nuevo movimiento. Las entradas de botellas descuentan del granel; las devoluciones solo suman botellas.'))
     else:
         campos['kind']=kind
         if kind=='Accesorio':
@@ -75,15 +76,15 @@ def alta(datos):
                 grupos.setdefault(clave,{'nombre':' · '.join(m[k] for k in ['name','brand','model'] if m[k]),'ids':[]})['ids'].append(m['id'])
             lista=list(grupos.values())
             if lista:
-                i=st.selectbox('Grupo de máquinas asociado',range(len(lista)),format_func=lambda x:lista[x]['nombre'],key='alta_maquinas'+suf)
+                i=st.selectbox('Grupo de máquinas asociado',range(len(lista)),format_func=_fechas_etiqueta(lambda x:lista[x]['nombre']),key='alta_maquinas'+suf)
                 campos['machine_ids']=json.dumps(sorted(lista[i]['ids']),separators=(',',':'))
-            else:st.warning('Primero da de alta una máquina.');bloqueado=True
+            else:st.warning(_fechas_visible('Primero da de alta una máquina.'));bloqueado=True
     motivo=st.text_area('Motivo del alta',max_chars=500,key='alta_motivo'+suf)
     if st.button('Crear ficha DE PRUEBA',type='primary',disabled=bloqueado or not campos['name'].strip() or not campos['code'].strip() or not motivo.strip()):
         try:ejecutar('crear',{'entidad':entidad,'campos':campos,'motivo':motivo})
         except Exception as e:error_seguro(e)
         else:
-            st.success('Alta guardada en pruebas. Para una ficha distinta usa Limpiar para otra alta.')
+            st.success(_fechas_visible('Alta guardada en pruebas. Para una ficha distinta usa Limpiar para otra alta.'))
 
 def estado(datos):
     from almacen_pruebas import conectar,error_seguro
@@ -97,8 +98,8 @@ def estado(datos):
     origen=datos['products'] if entidad=='product' else datos['assets']
     fichas=sorted([x for x in origen if (entidad=='product' or x['kind']==kind) and estados.get(x['id'],{}).get('inactive',0)!=inactivo],key=lambda x:revision.orden_nombre(x['name']))
     porid={x['id']:x for x in fichas}
-    if not porid:st.info('No hay fichas para esta acción.');return
-    rid=st.selectbox('Ficha',list(porid),format_func=lambda x:porid[x]['name']+' · '+porid[x]['code'],key='estado_id'+grupo+modo)
+    if not porid:st.info(_fechas_visible('No hay fichas para esta acción.'));return
+    rid=st.selectbox('Ficha',list(porid),format_func=_fechas_etiqueta(lambda x:porid[x]['name']+' · '+porid[x]['code']),key='estado_id'+grupo+modo)
     if st.button('Revisar cambio de estado'):
         try:
             with conectar() as cn:
@@ -107,7 +108,7 @@ def estado(datos):
         except Exception as e:error_seguro(e)
     ed=st.session_state.get('_estado_ficha')
     if not ed or (ed['id'],ed['entidad'],ed['inactivo'])!=(rid,entidad,inactivo):return
-    st.info('Ocultar conserva la ficha y todo su historial. Los insumos deben tener saldo cero y no tener órdenes abiertas. Se revisarán también las asociaciones y llegadas pendientes.')
+    st.info(_fechas_visible('Ocultar conserva la ficha y todo su historial. Los insumos deben tener saldo cero y no tener órdenes abiertas. Se revisarán también las asociaciones y llegadas pendientes.'))
     motivo=st.text_area('Motivo del cambio de estado',max_chars=500,key='estado_motivo'+ed['version'])
     if st.button(modo+' ficha DE PRUEBA',type='primary',disabled=not motivo.strip()):
         try:ejecutar('estado',{'entidad':entidad,'id':rid,'esperado':ed['foto'],'inactivo':inactivo,'motivo':motivo})

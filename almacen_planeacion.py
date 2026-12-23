@@ -1,4 +1,5 @@
 """Planeación mensual y reposición, sin cambios automáticos en existencias."""
+from formato_fechas import visible as _fechas_visible, etiqueta as _fechas_etiqueta
 from datetime import date,datetime
 from decimal import Decimal,ROUND_HALF_UP,ROUND_CEILING
 from zoneinfo import ZoneInfo
@@ -76,6 +77,7 @@ def tabla_mes(datos,mes):
 def csv_seguro(filas):
     salida=io.StringIO(newline='')
     def celda(v):
+        v=_fechas_visible(v)
         if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')):return "'"+v
         return v
     if filas:
@@ -106,7 +108,7 @@ def guardar(valores):
 
 def error(e):
     if getattr(e,'sqlstate','') in ('42P01','3F000','42883'):
-        st.error('Falta ejecutar 07-planeacion-pruebas.sql en Supabase.')
+        st.error(_fechas_visible('Falta ejecutar 07-planeacion-pruebas.sql en Supabase.'))
     else:pruebas.error_seguro(e)
 
 
@@ -114,33 +116,33 @@ def resumen(datos,mes):
     filas=tabla_mes(datos,mes)
     revision.tabla(filas)
     st.download_button('Descargar plan mensual de prueba (CSV)',data=csv_seguro(filas),file_name='cleantox-plan-PRUEBA-'+mes+'.csv',mime='text/csv')
-    st.caption('Estado urgente si necesidad del mes − uso del mes es menor que el mínimo. Reposición = uso del mes + uso de stock adicional. Pedido redondeado hacia arriba a envases completos.')
-    st.info('Las botellas son rellenado interno. No sumes su costo al del granel para estimar compras; solo el granel y las herramientas generan órdenes de compra.')
+    st.caption(_fechas_visible('Estado urgente si necesidad del mes − uso del mes es menor que el mínimo. Reposición = uso del mes + uso de stock adicional. Pedido redondeado hacia arriba a envases completos.'))
+    st.info(_fechas_visible('Las botellas son rellenado interno. No sumes su costo al del granel para estimar compras; solo el granel y las herramientas generan órdenes de compra.'))
     opciones=activos(datos);porid={p['id']:p for p in opciones}
     planes={r['product_id']:r for r in datos['monthly_plans'] if r['month']==mes}
     elegibles=[p['id'] for p in opciones if p['presentation']!='Botella' and p['counted']==1 and p['id'] in planes and calculo(planes[p['id']])['envases']>0]
     if elegibles:
-        pid=st.selectbox('Insumo del plan para preparar una compra',elegibles,format_func=lambda x:porid[x]['name']+' · '+porid[x]['code'],key='plan_a_compra')
+        pid=st.selectbox('Insumo del plan para preparar una compra',elegibles,format_func=_fechas_etiqueta(lambda x:porid[x]['name']+' · '+porid[x]['code']),key='plan_a_compra')
         if st.button('Preparar borrador desde este plan'):
             p=porid[pid];r=planes[pid];c=calculo(r)
             st.session_state['_compra_precarga']={'actor':revision.identidad(),'producto':pid,'cantidad':float(c['pedido']),
                 'costo':r['unit_cost'],'proveedor':p['supplier'],'nota':'Planeación de prueba '+mes}
-            st.success('Propuesta lista. En Acción selecciona Compras → Nueva orden; revisa cantidades y proveedor antes de crearla.')
-            st.caption('Este botón solo prepara el formulario. No crea una orden ni cambia existencias.')
+            st.success(_fechas_visible('Propuesta lista. En Acción selecciona Compras → Nueva orden; revisa cantidades y proveedor antes de crearla.'))
+            st.caption(_fechas_visible('Este botón solo prepara el formulario. No crea una orden ni cambia existencias.'))
 
 
 def capturar(datos,mes):
     actor=revision.identidad();guardado=st.session_state.get('_plan_guardado')
     if guardado and guardado['actor']==actor and guardado['mes']==mes:
-        st.success('Este plan mensual de prueba ya quedó guardado.')
-        st.write(guardado['nombre']+' · '+mes)
+        st.success(_fechas_visible('Este plan mensual de prueba ya quedó guardado.'))
+        st.write(_fechas_visible(guardado['nombre']+' · '+mes))
         if st.button('Capturar / editar otro plan',type='primary'):
             for k in ('_plan_guardado','_plan_edicion','_plan_solicitud'):st.session_state.pop(k,None)
             st.rerun()
         return
     ps=activos(datos);porid={p['id']:p for p in ps}
-    if not ps:st.info('No hay insumos activos.');return
-    pid=st.selectbox('Insumo del plan',[p['id'] for p in ps],format_func=lambda x:porid[x]['name']+' · '+porid[x]['code'],key='plan_producto')
+    if not ps:st.info(_fechas_visible('No hay insumos activos.'));return
+    pid=st.selectbox('Insumo del plan',[p['id'] for p in ps],format_func=_fechas_etiqueta(lambda x:porid[x]['name']+' · '+porid[x]['code']),key='plan_producto')
     if st.button('Abrir / actualizar captura mensual'):
         try:
             st.session_state['_plan_edicion']={'actor':actor,'producto':pid,'mes':mes,'foto':foto(pid,mes),'version':str(uuid.uuid4())}
@@ -149,8 +151,8 @@ def capturar(datos,mes):
     ed=st.session_state.get('_plan_edicion')
     if not ed or ed['actor']!=actor or ed['producto']!=pid or ed['mes']!=mes:return
     snap=ed['foto'];p=snap['product'];r=snap['plan'];suf=ed['version'];u,f=pruebas.unidad(p)
-    if p['presentation']=='Botella':st.info('Esta captura planea el rellenado interno de botellas; no permite comprarlas al proveedor.')
-    if r:st.caption('Esta captura ya existe. Guardar conservará el valor anterior en el historial y tomará el costo, contenido por envase y mínimo actuales de la ficha.')
+    if p['presentation']=='Botella':st.info(_fechas_visible('Esta captura planea el rellenado interno de botellas; no permite comprarlas al proveedor.'))
+    if r:st.caption(_fechas_visible('Esta captura ya existe. Guardar conservará el valor anterior en el historial y tomará el costo, contenido por envase y mínimo actuales de la ficha.'))
     need=st.number_input(f'Necesidad del mes ({u})',min_value=0.0,value=float(r['need']/f) if r else 0.0,step=0.1,key='plan_need'+suf)
     used=st.number_input(f'Uso del mes ({u})',min_value=0.0,value=float(r['used']/f) if r else 0.0,step=0.1,key='plan_used'+suf)
     reserve=st.number_input(f'Uso de stock adicional ({u})',min_value=0.0,value=float(r['reserve_used']/f) if r else 0.0,step=0.1,key='plan_reserve'+suf)
@@ -159,9 +161,9 @@ def capturar(datos,mes):
     propuesto={'need':float(dec(need)*dec(f)),'used':float(dec(used)*dec(f)),'reserve_used':float(dec(reserve)*dec(f)),
                'pack':p['pack'],'unit_cost':p['cost'],'minimum':p['minimum']}
     try:c=calculo(propuesto)
-    except ValueError as e:st.error(str(e));return
-    st.info(f"{c['estado']} · Reponer: {c['cantidad']/dec(f):g} {u} · {c['envases']} envases completos · Pedido: {c['pedido']/dec(f):g} {u} · Costo estimado: ${c['costo']:,.2f} MXN.")
-    st.caption('El uso capturado es para planeación; no registra salidas de inventario.')
+    except ValueError as e:st.error(_fechas_visible(str(e)));return
+    st.info(_fechas_visible(f"{c['estado']} · Reponer: {c['cantidad']/dec(f):g} {u} · {c['envases']} envases completos · Pedido: {c['pedido']/dec(f):g} {u} · Costo estimado: ${c['costo']:,.2f} MXN."))
+    st.caption(_fechas_visible('El uso capturado es para planeación; no registra salidas de inventario.'))
     if st.button('Guardar plan DE PRUEBA',type='primary',disabled=not motivo.strip()):
         try:guardar({'producto':pid,'mes':mes,'esperado':snap,'necesidad':propuesto['need'],'usado':propuesto['used'],
                      'reserva':propuesto['reserve_used'],'nota':nota,'motivo':motivo})
@@ -184,8 +186,8 @@ def capturar(datos,mes):
                    'Contenido anterior':old['pack']/f if old else None,'Contenido nuevo':new['pack']/f,
                    'Costo unitario anterior MXN':old['unit_cost']*f if old else None,'Costo unitario nuevo MXN':new['unit_cost']*f,
                    'Observaciones anteriores':old['note'] if old else '', 'Observaciones nuevas':new['note']})
-            if detalle:revision.tabla(detalle);st.caption(f'Cantidades en {u}.')
-            else:st.caption('Todavía no hay capturas de este mes.')
+            if detalle:revision.tabla(detalle);st.caption(_fechas_visible(f'Cantidades en {u}.'))
+            else:st.caption(_fechas_visible('Todavía no hay capturas de este mes.'))
         except Exception as e:error(e)
 
 
@@ -205,17 +207,17 @@ def reposicion(datos):
               'Periodo de consumo':estimado['desde']+' a '+estimado['hasta'] if estimado['meses'] else 'Sin historial suficiente'})
     revision.tabla(filas)
     st.download_button('Descargar reposición de prueba (CSV)',data=csv_seguro(filas),file_name='cleantox-reposicion-PRUEBA.csv',mime='text/csv')
-    st.caption('Reposición por saldo: si existencia ≤ mínimo, redondea los envases necesarios para llegar al objetivo mensual de la ficha. Este cálculo es independiente del plan mensual capturado.')
-    st.caption('Promedio histórico: hasta tres meses calendario cerrados con historial desde el primer día. Salidas menos devoluciones, con mínimo cero por mes. Excluye rellenados internos, entradas y ajustes. Para granel incluye el consumo de sus botellas asociadas, incluso si ahora están ocultas.')
-    st.info('Si no hay meses completos, no se estima consumo. Para cambiar el objetivo mensual usa Editar catálogos y revisa la sugerencia antes de guardar.')
+    st.caption(_fechas_visible('Reposición por saldo: si existencia ≤ mínimo, redondea los envases necesarios para llegar al objetivo mensual de la ficha. Este cálculo es independiente del plan mensual capturado.'))
+    st.caption(_fechas_visible('Promedio histórico: hasta tres meses calendario cerrados con historial desde el primer día. Salidas menos devoluciones, con mínimo cero por mes. Excluye rellenados internos, entradas y ajustes. Para granel incluye el consumo de sus botellas asociadas, incluso si ahora están ocultas.'))
+    st.info(_fechas_visible('Si no hay meses completos, no se estima consumo. Para cambiar el objetivo mensual usa Editar catálogos y revisa la sugerencia antes de guardar.'))
 
 
 def mostrar(datos):
     revision.identidad();st.subheader('Planeación mensual de prueba')
-    st.caption('Planear no cambia existencias. Las compras se revisan y autorizan por separado.')
+    st.caption(_fechas_visible('Planear no cambia existencias. Las compras se revisan y autorizan por separado.'))
     modo=st.radio('Planeación',['Resumen mensual','Capturar / editar','Reposición y consumo'],horizontal=True,key='plan_modo')
     if modo=='Reposición y consumo':reposicion(datos);return
-    dia=st.date_input('Mes de planeación (elige cualquier día del mes)',value=datetime.now(ZoneInfo('America/Mexico_City')).date(),min_value=date(1900,1,1),max_value=date(2100,12,31),key='plan_fecha')
-    mes=dia.strftime('%Y-%m');st.write('**Mes: '+mes+'**')
+    dia=st.date_input('Mes de planeación (elige cualquier día del mes)',value=datetime.now(ZoneInfo('America/Mexico_City')).date(),min_value=date(1900,1,1),max_value=date(2100,12,31),key='plan_fecha', format="DD/MM/YYYY")
+    mes=dia.strftime('%Y-%m');st.write(_fechas_visible('**Mes: '+mes+'**'))
     if modo=='Resumen mensual':resumen(datos,mes)
     else:capturar(datos,mes)

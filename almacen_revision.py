@@ -2,6 +2,7 @@
 La identidad se obtiene de st.user, nunca de parámetros URL ni de un campo editable.
 """
 from __future__ import annotations
+from formato_fechas import visible as _fechas_visible, etiqueta as _fechas_etiqueta
 
 import json
 import re
@@ -107,9 +108,9 @@ def existencias(datos: dict) -> list[dict]:
 
 def tabla(filas: list[dict]) -> None:
     if filas:
-        st.dataframe(pd.DataFrame(filas), hide_index=True, use_container_width=True)
+        st.dataframe(_fechas_visible(pd.DataFrame(filas)), hide_index=True, use_container_width=True)
     else:
-        st.info('Sin registros en este respaldo.')
+        st.info(_fechas_visible('Sin registros en este respaldo.'))
 
 
 def mostrar() -> None:
@@ -117,15 +118,15 @@ def mostrar() -> None:
     try:
         correo = identidad()
     except PermissionError as e:
-        st.error(str(e))
+        st.error(_fechas_visible(str(e)))
         return
-    st.caption(f'{correo} · {permiso(correo)}')
-    st.info('Copia del 17 de diciembre de 2026, solo para revisión. Continúa registrando movimientos en el almacén actual hasta que terminemos el traslado.')
+    st.caption(_fechas_visible(f'{correo} · {permiso(correo)}'))
+    st.info(_fechas_visible('Copia del 17 de diciembre de 2026, solo para revisión. Continúa registrando movimientos en el almacén actual hasta que terminemos el traslado.'))
     try:
         with st.spinner('Comprobando conexión y datos…'):
             datos = leer_copia()
     except ValueError as e:
-        st.error(str(e))
+        st.error(_fechas_visible(str(e)))
         return
     except Exception as e:
         # No imprimir DSN, excepciones de conexión ni Secrets en la interfaz o los logs.
@@ -136,9 +137,9 @@ def mostrar() -> None:
             '42P01': 'Falta ejecutar el archivo de preparación de datos en este proyecto.',
             '42501': 'La conexión no tiene permiso para leer la copia de preparación.',
         }.get(codigo, 'No se pudo conectar. Revisa host, puerto, usuario y contraseña en [almacen_db].')
-        st.error(mensaje)
+        st.error(_fechas_visible(mensaje))
         return
-    st.success('Conexión correcta. Los datos coinciden con el respaldo importado.')
+    st.success(_fechas_visible('Conexión correcta. Los datos coinciden con el respaldo importado.'))
     cols = st.columns(4)
     for col, label, value in zip(cols, ['Insumos', 'Movimientos', 'Máquinas', 'Accesorios'],
         [len(datos['products']), len(datos['movements']),
@@ -183,8 +184,8 @@ def mostrar() -> None:
             filas.append(fila)
         tabla(filas)
     else:
-        st.write('Comprobación de las 17 tablas del respaldo:')
+        st.write(_fechas_visible('Comprobación de las 17 tablas del respaldo:'))
         tabla([{'Tabla': t, 'Registros importados': len(datos[t])} for t in TABLAS])
-        st.caption('La copia conserva los usuarios y sus identificadores históricos. Esos registros no otorgan acceso a esta pantalla; se aplican los dos correos autorizados para la nueva app.')
+        st.caption(_fechas_visible('La copia conserva los usuarios y sus identificadores históricos. Esos registros no otorgan acceso a esta pantalla; se aplican los dos correos autorizados para la nueva app.'))
         if permiso(correo) == 'administrador':
             st.code(datos['manifiesto']['sha256'], language=None)

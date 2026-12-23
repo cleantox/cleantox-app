@@ -7,6 +7,7 @@ CleanTox · Servicios (versión web)
 """
 
 from __future__ import annotations
+from formato_fechas import visible as _fechas_visible, etiqueta as _fechas_etiqueta
 
 import io
 import json
@@ -41,7 +42,7 @@ from parser_servicios import es_servicio, parsear_evento
 TZ = ZoneInfo("America/Mexico_City")
 st.set_page_config(page_title="CleanTox · Servicios", page_icon="icono.png", layout="wide")
 st.markdown(
-    "<style>[data-testid='stDecoration'],.stAppDeployButton,[data-testid='stMainMenu'],"
+    _fechas_visible("<style>[data-testid='stDecoration'],.stAppDeployButton,[data-testid='stMainMenu'],"
     "[data-testid='stToolbarActions']{display:none!important}"
     "[data-testid='stHeader']{height:0;background:transparent;pointer-events:none}"
     "[data-testid='stHeader'] button,[data-testid='stHeader'] a{pointer-events:auto}"
@@ -52,7 +53,7 @@ st.markdown(
     "[data-testid='stExpandSidebarButton'] > *{display:none!important}"
     "[data-testid='stExpandSidebarButton']::after{content:'☰  Menú';font:600 15px sans-serif;color:#202124;"
     "white-space:pre}"
-    ".block-container,[data-testid='stMainBlockContainer']{padding-top:1rem!important}</style>",
+    ".block-container,[data-testid='stMainBlockContainer']{padding-top:1rem!important}</style>"),
     unsafe_allow_html=True,
 )
 
@@ -122,7 +123,7 @@ METODOS = ["Efectivo", "Transferencia", "Terminal"]
 
 faltan = [n for n, v in {"CALENDAR_ID": CALENDAR_ID, "SHEET_ID": SHEET_ID, "LINK_SECRET": LINK_SECRET}.items() if not v]
 if faltan:
-    st.error("Falta configuración: " + ", ".join(faltan) + ". Revisa la GUIA (paso de secretos).")
+    st.error(_fechas_visible("Falta configuración: " + ", ".join(faltan) + ". Revisa la GUIA (paso de secretos)."))
     st.stop()
 
 
@@ -411,30 +412,30 @@ def vista_coordinadora(qp) -> None:
     ok, motivo = enlaces.verificar(LINK_SECRET, qp.get("s", ""), qp.get("d", ""), qp.get("k", ""))
     st.image("logo.png", width=170)
     if not ok:
-        st.error(motivo)
+        st.error(_fechas_visible(motivo))
         st.stop()
     ev = evento(qp["s"])
     if not ev:
-        st.error("Este servicio ya no existe o fue cancelado. Comunícate con la oficina.")
+        st.error(_fechas_visible("Este servicio ya no existe o fue cancelado. Comunícate con la oficina."))
         st.stop()
 
     gg = google()
     s = parsear_evento(ev, "Servicios CleanTox")
     aviso = st.session_state.pop("aviso", None)
     if aviso:
-        st.success(aviso)
+        st.success(_fechas_visible(aviso))
 
     hora = s.inicio.astimezone(TZ).strftime("%d/%m/%Y · %H:%M") if s.inicio else ""
     st.title(md(s.cliente))
-    st.caption(md(f"{hora} · {s.tipo_servicio}"))
+    st.caption(_fechas_visible(md(f"{hora} · {s.tipo_servicio}")))
     if s.direccion:
-        st.markdown(f"📍 **{md(s.direccion)}**")
+        st.markdown(_fechas_visible(f"📍 **{md(s.direccion)}**"))
         st.link_button("Abrir en Google Maps", "https://www.google.com/maps/search/?api=1&query="
                        + urllib.parse.quote(s.direccion), width="stretch")
     if s.no_fotos:
-        st.error("🚫 Este cliente NO autoriza fotos. No tomes ninguna foto.")
+        st.error(_fechas_visible("🚫 Este cliente NO autoriza fotos. No tomes ninguna foto."))
     if s.paga_efectivo:
-        st.info("💵 El cliente pagará en efectivo.")
+        st.info(_fechas_visible("💵 El cliente pagará en efectivo."))
 
     # ---------------- quién eres
     st.subheader("1 · ¿Quién eres?")
@@ -448,14 +449,14 @@ def vista_coordinadora(qp) -> None:
     else:
         quien = st.text_input("Tu nombre", key="quien")
     if not quien:
-        st.info("Elige tu nombre para continuar.")
+        st.info(_fechas_visible("Elige tu nombre para continuar."))
         st.stop()
 
     # ---------------- llegada
     horas = hb(s)
     st.subheader("2 · Llegada")
     if horas["llegada"]:
-        st.success(f"📍 Llegada registrada a las {hhmm(horas['llegada'])} por {horas['coordinadora']}")
+        st.success(_fechas_visible(f"📍 Llegada registrada a las {hhmm(horas['llegada'])} por {horas['coordinadora']}"))
     elif st.button("📍 Ya llegué", type="primary", width="stretch"):
         gg.agregar(SHEET_ID, "Bitacora", {"Event ID": s.event_id, "Fecha servicio": fecha_servicio(s).isoformat(),
                                           "Cliente": s.cliente, "Evento": "Llegada", "Hora": ahora_iso(),
@@ -467,9 +468,9 @@ def vista_coordinadora(qp) -> None:
     # ---------------- qué se hace
     st.subheader("3 · Qué se hace")
     for c in s.conceptos:
-        st.markdown(f"- {md(c.texto)}")
+        st.markdown(_fechas_visible(f"- {md(c.texto)}"))
     if not s.conceptos:
-        st.caption("Sin detalle en el evento. Confirma con la oficina.")
+        st.caption(_fechas_visible("Sin detalle en el evento. Confirma con la oficina."))
 
     # ---------------- piezas (lavado / tapetes): ajustar cantidades
     if any(t in s.tipo_servicio for t in ("Lavado de tapicería", "Entrega de tapete")):
@@ -484,8 +485,8 @@ def vista_coordinadora(qp) -> None:
     extras_ev = g.de_evento(tabla("Extras servicio"), s.event_id)
     for e in extras_ev:
         icono = {"Aprobado": "✔", "Por aprobar": "⏳", "Rechazado": "✖"}.get(e.get("Estado"), "")
-        st.caption(md(f"{icono} {e.get('Concepto')} × {e.get('Cantidad')} = "
-                      f"{pesos(g.numero(e.get('Importe sin IVA')))} + IVA · {e.get('Estado')}"))
+        st.caption(_fechas_visible(md(f"{icono} {e.get('Concepto')} × {e.get('Cantidad')} = "
+                      f"{pesos(g.numero(e.get('Importe sin IVA')))} + IVA · {e.get('Estado')}")))
     with st.expander("➕ Agregar trabajo extra"):
         lista = extras_lista()
         opciones = [f"{x['nombre']} · {pesos(x['precio'])} por {x['unidad']}" for x in lista] + ["Otro (no está en la lista)"]
@@ -496,10 +497,10 @@ def vista_coordinadora(qp) -> None:
         precio_otro = st.number_input("Precio acordado SIN IVA", min_value=0.0, step=50.0,
                                       key="extra_precio") if es_otro else 0.0
         if es_otro:
-            st.caption("Los trabajos que no están en la lista los aprueba la oficina antes de cobrarse.")
+            st.caption(_fechas_visible("Los trabajos que no están en la lista los aprueba la oficina antes de cobrarse."))
         if st.button("Agregar", key="extra_btn"):
             if not elegido or (es_otro and (not desc.strip() or precio_otro <= 0)):
-                st.error("Completa el trabajo y el precio.")
+                st.error(_fechas_visible("Completa el trabajo y el precio."))
             else:
                 if es_otro:
                     concepto, precio, tipo, estado = desc.strip(), precio_otro, "Otro", "Por aprobar"
@@ -531,31 +532,31 @@ def vista_coordinadora(qp) -> None:
     ya_pagos = g.pagos_de_evento(tabla("Pagos"), s.event_id)
     for p in ya_pagos:
         icono = {g.CONFIRMADO: "✅", g.RECHAZADO: "✖"}.get(p.get("Estado"), "⏳")
-        st.caption(md(f"{icono} Ya registrado: {pesos(g.numero(p.get('Monto')))} · {p.get('Método')} · "
-                      f"{p.get('Estado')} · folio {p.get('ID')}"))
+        st.caption(_fechas_visible(md(f"{icono} Ya registrado: {pesos(g.numero(p.get('Monto')))} · {p.get('Método')} · "
+                      f"{p.get('Estado')} · folio {p.get('ID')}")))
     directo = pago_directo(s)
     if directo and not ec["liquidado"]:
-        st.info("💬 Marcado: el cliente paga directo a la oficina. La oficina lo confirma con el banco; "
-                "no tienes que cobrar.")
+        st.info(_fechas_visible("💬 Marcado: el cliente paga directo a la oficina. La oficina lo confirma con el banco; "
+                "no tienes que cobrar."))
     if ec["pendiente"] is None:
-        st.warning("El calendario no trae el monto de este servicio. Pregúntale a Citlalin (ventas) cuánto cobrar "
-                   "o si el cliente ya pagó.")
+        st.warning(_fechas_visible("El calendario no trae el monto de este servicio. Pregúntale a Citlalin (ventas) cuánto cobrar "
+                   "o si el cliente ya pagó."))
     elif ec["nada_hoy"]:
-        st.info(f"🚚 Hoy solo se recoge el tapete. No cobres nada: se cobra el día de la entrega "
-                f"({pesos(s.cobro_en_entrega)} + IVA).")
+        st.info(_fechas_visible(f"🚚 Hoy solo se recoge el tapete. No cobres nada: se cobra el día de la entrega "
+                f"({pesos(s.cobro_en_entrega)} + IVA)."))
     elif ec["liquidado"]:
-        st.success("✅ Este servicio ya está pagado. No cobres nada.")
+        st.success(_fechas_visible("✅ Este servicio ya está pagado. No cobres nada."))
     else:
         if s.cobro_en_entrega:
-            st.caption(f"El tapete ({pesos(s.cobro_en_entrega)} + IVA) NO se cobra hoy: se cobra en la entrega.")
+            st.caption(_fechas_visible(f"El tapete ({pesos(s.cobro_en_entrega)} + IVA) NO se cobra hoy: se cobra en la entrega."))
         c1, c2 = st.columns(2)
         c1.metric("Si paga en efectivo", pesos(ec["efectivo"]))
         c2.metric("Si paga con transferencia o terminal", pesos(ec["transferencia"]))
         if ec["extras_por_aprobar"] > 0:
-            st.caption(f"Hay {pesos(ec['extras_por_aprobar'])} + IVA en extras esperando aprobación (aún no se suman).")
+            st.caption(_fechas_visible(f"Hay {pesos(ec['extras_por_aprobar'])} + IVA en extras esperando aprobación (aún no se suman)."))
         elif ec["extras_por_aprobar"] < 0:
-            st.caption(f"Hay piezas quitadas por {pesos(-ec['extras_por_aprobar'])} + IVA esperando aprobación "
-                       f"(el saldo todavía no baja).")
+            st.caption(_fechas_visible(f"Hay piezas quitadas por {pesos(-ec['extras_por_aprobar'])} + IVA esperando aprobación "
+                       f"(el saldo todavía no baja)."))
         metodo = st.radio("¿Cómo pagó?", METODOS, horizontal=True, key="metodo_cobro")
         sugerido = ec["efectivo"] if metodo == "Efectivo" else ec["transferencia"]
         with st.form("cobro", clear_on_submit=True):
@@ -565,10 +566,10 @@ def vista_coordinadora(qp) -> None:
             enviar = st.form_submit_button("Registrar pago", type="primary", width="stretch")
         if enviar:
             if monto <= 0 or not seguro:
-                st.error("Pon el monto y marca la casilla para confirmar.")
+                st.error(_fechas_visible("Pon el monto y marca la casilla para confirmar."))
             elif pago_repetido(s, monto, metodo):
-                st.error("Este pago ya quedó registrado hace unos minutos (mismo monto y forma de pago). "
-                         "No lo registres otra vez; si de verdad es otro pago, avisa a la oficina.")
+                st.error(_fechas_visible("Este pago ya quedó registrado hace unos minutos (mismo monto y forma de pago). "
+                         "No lo registres otra vez; si de verdad es otro pago, avisa a la oficina."))
             else:
                 pid = gg.agregar_pago(SHEET_ID, fecha_servicio=fecha_servicio(s).isoformat(), event_id=s.event_id,
                                       cliente=s.cliente, monto=monto, metodo=metodo, referencia="",
@@ -581,15 +582,15 @@ def vista_coordinadora(qp) -> None:
                                      f"Monto: {pesos(monto)} ({metodo})\nQueda por cobrar: {pesos(restante)} si paga igual\n"
                                      f"Notas: {notas.strip() or '—'}\nFolio: {pid}\n\nConfírmalo en: {APP_URL}\n")
                 except Exception:
-                    st.warning("Se guardó, pero no se pudo mandar el aviso por correo. Avisa a la oficina.")
+                    st.warning(_fechas_visible("Se guardó, pero no se pudo mandar el aviso por correo. Avisa a la oficina."))
                 refrescar()
                 st.session_state["aviso"] = f"Pago de {pesos(monto)} registrado. Folio {pid}."
                 st.rerun()
 
     if not ec["liquidado"] and not ec["nada_hoy"] and not directo:
         with st.expander("💬 El cliente ya pagó o va a pagar directo a la oficina"):
-            st.caption("Úsalo si el cliente dice que transfirió o que le paga a la oficina. No necesitas saber "
-                       "el monto: la oficina lo confirma con el banco.")
+            st.caption(_fechas_visible("Úsalo si el cliente dice que transfirió o que le paga a la oficina. No necesitas saber "
+                       "el monto: la oficina lo confirma con el banco."))
             if st.button("Sí, pagó / paga directo a la oficina", key="pago_directo", width="stretch"):
                 gg.agregar(SHEET_ID, "Bitacora", {
                     "Event ID": s.event_id, "Fecha servicio": fecha_servicio(s).isoformat(), "Cliente": s.cliente,
@@ -603,11 +604,11 @@ def vista_coordinadora(qp) -> None:
     st.subheader("8 · Terminar y cierre con el cliente")
     cierre = cierre_de(s)
     if cierre:
-        st.success(f"✅ Cierre guardado. Firmó: {cierre.get('Nombre de quien firma')} · "
-                   f"Satisfacción {cierre.get('Satisfacción')}")
+        st.success(_fechas_visible(f"✅ Cierre guardado. Firmó: {cierre.get('Nombre de quien firma')} · "
+                   f"Satisfacción {cierre.get('Satisfacción')}"))
         return
     if not horas["llegada"]:
-        st.info("Primero registra tu llegada (paso 2).")
+        st.info(_fechas_visible("Primero registra tu llegada (paso 2)."))
         return
     if not horas["salida"]:
         # Candado: no se termina un servicio con saldo por cobrar si no hay ningún pago registrado
@@ -620,17 +621,17 @@ def vista_coordinadora(qp) -> None:
                 refrescar()
                 st.session_state["aviso"] = "Salida registrada. Ahora haz el cierre con el cliente."
                 st.rerun()
-            st.caption("Registra la salida al terminar y luego haz el cierre con el cliente.")
+            st.caption(_fechas_visible("Registra la salida al terminar y luego haz el cierre con el cliente."))
             return
-        st.warning("🔒 No puedes terminar el servicio: no hay ningún pago registrado. "
-                   "Registra el pago en el paso 7.")
+        st.warning(_fechas_visible("🔒 No puedes terminar el servicio: no hay ningún pago registrado. "
+                   "Registra el pago en el paso 7."))
         with st.expander("El cliente no pagó hoy: terminar con motivo"):
-            st.caption("Úsalo solo si el cliente no pagó en el servicio (por ejemplo, transfiere mañana). "
-                       "La oficina recibe el aviso y queda como pendiente de cobro.")
+            st.caption(_fechas_visible("Úsalo solo si el cliente no pagó en el servicio (por ejemplo, transfiere mañana). "
+                       "La oficina recibe el aviso y queda como pendiente de cobro."))
             motivo = st.text_area("¿Por qué no se cobró y cuándo va a pagar?", key="motivo_sin_pago")
             if st.button("🏁 Terminar sin cobro", key="fin_sin_pago", width="stretch"):
                 if len(motivo.strip()) < 10:
-                    st.error("Escribe el motivo completo (por qué no pagó y cuándo va a pagar).")
+                    st.error(_fechas_visible("Escribe el motivo completo (por qué no pagó y cuándo va a pagar)."))
                 else:
                     gg.agregar(SHEET_ID, "Bitacora", {
                         "Event ID": s.event_id, "Fecha servicio": fecha_servicio(s).isoformat(),
@@ -648,7 +649,7 @@ def vista_coordinadora(qp) -> None:
                     st.session_state["aviso"] = "Salida registrada sin cobro. La oficina dará seguimiento al pago."
                     st.rerun()
         return
-    st.caption(f"🏁 Salida registrada a las {hhmm(horas['salida'])}")
+    st.caption(_fechas_visible(f"🏁 Salida registrada a las {hhmm(horas['salida'])}"))
     formulario_cierre(s, quien, ec)
 
 
@@ -660,8 +661,8 @@ def ajustar_piezas(s, quien: str, hora: str) -> None:
     ajustes = [e for e in g.de_evento(tabla("Extras servicio"), s.event_id)
                if e.get("Tipo") == "Ajuste" and e.get("Estado") != "Rechazado"]
     with st.expander("🧮 Piezas: ¿se lavó todo lo cotizado?"):
-        st.caption("Corrige la cantidad si el cliente agregó o quitó piezas. Si quitas piezas, la oficina "
-                   "lo tiene que aprobar antes de bajar el cobro.")
+        st.caption(_fechas_visible("Corrige la cantidad si el cliente agregó o quitó piezas. Si quitas piezas, la oficina "
+                   "lo tiene que aprobar antes de bajar el cobro."))
         nuevos = {}
         for i, c in enumerate(piezas):
             ya = sum(g.numero(e.get("Cantidad")) for e in ajustes if e.get("Concepto") == c.texto)
@@ -718,7 +719,7 @@ def fotos(s, sub: str, titulo: str) -> None:
     except Exception:
         ya = 0
     if ya:
-        st.success(f"✅ {ya} foto(s) de {sub.lower()} ya guardadas. Puedes agregar más.")
+        st.success(_fechas_visible(f"✅ {ya} foto(s) de {sub.lower()} ya guardadas. Puedes agregar más."))
     kver = f"fotos_ver_{sub}"
     archivos = st.file_uploader(f"Toma o elige fotos ({sub.lower()}) · se guardan solas",
                                 type=["jpg", "jpeg", "png", "heic", "webp"],
@@ -764,10 +765,10 @@ def formulario_cierre(s, quien: str, ec: dict) -> None:
             st.session_state[f"tarea_{i}"] = bool(datos.get(f"tarea_{i}", True))
         st.session_state["_borrador_cargado"] = True
         if datos:
-            st.info("Recuperamos lo que ya habías llenado del cierre.")
+            st.info(_fechas_visible("Recuperamos lo que ya habías llenado del cierre."))
     guarda = {"on_change": guardar_borrador, "args": (s.event_id,)}
 
-    st.markdown("**Parte de la coordinadora**")
+    st.markdown(_fechas_visible("**Parte de la coordinadora**"))
     hechas = [t for i, t in enumerate(tareas) if st.checkbox(t, key=f"tarea_{i}", **guarda)]
     pendientes = st.text_area("¿Quedó algo pendiente?", key="pendientes", **guarda)
     c1, c2 = st.columns(2)
@@ -779,25 +780,25 @@ def formulario_cierre(s, quien: str, ec: dict) -> None:
     operadores = st.multiselect("Operadores que fueron", personal(), key="operadores", **guarda)
 
     st.divider()
-    st.markdown("**Parte del cliente** — pásale el celular al cliente")
-    st.markdown(f"Servicio: **{md(s.tipo_servicio)}**  \nTotal del servicio: **{pm(ec['base'])} + IVA**  \n"
-                f"Pendiente: **{pm(ec['efectivo'])}** en efectivo o **{pm(ec['transferencia'])}** con transferencia")
+    st.markdown(_fechas_visible("**Parte del cliente** — pásale el celular al cliente"))
+    st.markdown(_fechas_visible(f"Servicio: **{md(s.tipo_servicio)}**  \nTotal del servicio: **{pm(ec['base'])} + IVA**  \n"
+                f"Pendiente: **{pm(ec['efectivo'])}** en efectivo o **{pm(ec['transferencia'])}** con transferencia"))
     satis = st.radio("¿Qué tan satisfecho(a) queda con el servicio?", CARAS, horizontal=True, index=None, key="satis", **guarda)
     trato = st.radio("El trato del operador fue:", CARAS, horizontal=True, index=None, key="trato", **guarda)
     agendar = st.radio("¿Le gustaría agendar de nuevo en…?", list(negocio.INTERVALOS), horizontal=True,
                        index=None, key="agendar", **guarda)
     comentarios = st.text_area("Comentarios", key="comentarios", **guarda)
     nombre = st.text_input("Su nombre", key="nombre_firma", **guarda)
-    st.caption(TEXTO_LEGAL)
-    st.markdown(f"[Aviso de privacidad]({PRIVACIDAD_URL}) · [Términos y condiciones]({TERMINOS_URL})")
-    st.markdown("**Firme aquí con el dedo** y luego toque *Usar esta firma*")
+    st.caption(_fechas_visible(TEXTO_LEGAL))
+    st.markdown(_fechas_visible(f"[Aviso de privacidad]({PRIVACIDAD_URL}) · [Términos y condiciones]({TERMINOS_URL})"))
+    st.markdown(_fechas_visible("**Firme aquí con el dedo** y luego toque *Usar esta firma*"))
     png = recuadro_firma("firma_cliente")
 
     if st.button("Guardar cierre", type="primary", width="stretch"):
         faltan = [n for n, v in {"satisfacción": satis, "trato": trato, "nombre": nombre.strip(), "firma": png}.items()
                   if not v]
         if faltan:
-            st.error("Falta: " + ", ".join(faltan) + ".")
+            st.error(_fechas_visible("Falta: " + ", ".join(faltan) + "."))
             return
         with st.spinner("Guardando…"):
             raiz = CIERRES_FOLDER_ID or gg.carpeta("CIERRES CleanTox")
@@ -832,45 +833,45 @@ def formulario_cierre(s, quien: str, ec: dict) -> None:
 def vista_comprobante(qp) -> None:
     st.image("logo.png", width=200)
     if not enlaces.verificar_comprobante(LINK_SECRET, qp.get("c", ""), qp.get("k", "")):
-        st.error("Este enlace no es válido.")
+        st.error(_fechas_visible("Este enlace no es válido."))
         st.stop()
     ev = evento(qp["c"])
     if not ev:
-        st.error("No encontramos este servicio. Escríbanos al 56 2169 1600.")
+        st.error(_fechas_visible("No encontramos este servicio. Escríbanos al 56 2169 1600."))
         st.stop()
     s = parsear_evento(ev)
     c = cierre_de(s)
     ec = cuenta(s)
     st.title("Comprobante de servicio")
-    st.markdown(f"**{md(s.cliente)}**  \n{fecha_servicio(s):%d/%m/%Y} · {md(s.tipo_servicio)}  \n{md(s.direccion)}")
+    st.markdown(_fechas_visible(f"**{md(s.cliente)}**  \n{fecha_servicio(s):%d/%m/%Y} · {md(s.tipo_servicio)}  \n{md(s.direccion)}"))
     if c:
         st.subheader("Trabajos realizados")
         for t in [x for x in c.get("Tareas hechas", "").split(" | ") if x]:
-            st.markdown(f"- {md(t)}")
+            st.markdown(_fechas_visible(f"- {md(t)}"))
     extras_ok = [e for e in g.de_evento(tabla("Extras servicio"), s.event_id) if e.get("Estado") == "Aprobado"]
     if extras_ok:
         st.subheader("Trabajos adicionales")
         for e in extras_ok:
             n = g.numero(e.get("Cantidad"))
-            st.markdown(f"- {'Menos: ' if n < 0 else ''}{md(e.get('Concepto'))} × {abs(n):g}")
+            st.markdown(_fechas_visible(f"- {'Menos: ' if n < 0 else ''}{md(e.get('Concepto'))} × {abs(n):g}"))
     st.subheader("Pagos")
     pagado = sum(p["Monto"] for p in g.pagos_de_evento(tabla("Pagos"), s.event_id)) + (s.anticipo or 0)
-    st.markdown(f"Pagado: **{pm(pagado)}**")
+    st.markdown(_fechas_visible(f"Pagado: **{pm(pagado)}**"))
     if ec["liquidado"]:
-        st.success("✅ Servicio liquidado")
+        st.success(_fechas_visible("✅ Servicio liquidado"))
     elif ec["pendiente"] is not None:
-        st.markdown(f"Saldo pendiente: **{pm(ec['transferencia'])}**")
+        st.markdown(_fechas_visible(f"Saldo pendiente: **{pm(ec['transferencia'])}**"))
     if c:
         st.subheader("Conformidad")
-        st.markdown(f"Satisfacción: {c.get('Satisfacción')} · Trato: {c.get('Trato')}  \n"
-                    f"Comentarios: {md(c.get('Comentarios') or '—')}  \nFirmó: **{md(c.get('Nombre de quien firma'))}**")
+        st.markdown(_fechas_visible(f"Satisfacción: {c.get('Satisfacción')} · Trato: {c.get('Trato')}  \n"
+                    f"Comentarios: {md(c.get('Comentarios') or '—')}  \nFirmó: **{md(c.get('Nombre de quien firma'))}**"))
         try:
             st.image(google().descargar(c.get("Firma (archivo)")), width=260)
         except Exception:
             pass
-        st.caption(TEXTO_LEGAL)
-    st.markdown(f"[Aviso de privacidad]({PRIVACIDAD_URL}) · [Términos y condiciones]({TERMINOS_URL})")
-    st.caption("CleanTox · Servicios de limpieza profunda · WhatsApp 56 2169 1600")
+        st.caption(_fechas_visible(TEXTO_LEGAL))
+    st.markdown(_fechas_visible(f"[Aviso de privacidad]({PRIVACIDAD_URL}) · [Términos y condiciones]({TERMINOS_URL})"))
+    st.caption(_fechas_visible("CleanTox · Servicios de limpieza profunda · WhatsApp 56 2169 1600"))
 
 
 # =================================================================== OFICINA
@@ -881,13 +882,13 @@ def usuario_oficina() -> str:
     if not st.user.get("is_logged_in", False):
         st.image("logo.png", width=260)
         st.title("Servicios")
-        st.write("Acceso para la oficina con tu cuenta **@cleantox.mx**.")
+        st.write(_fechas_visible("Acceso para la oficina con tu cuenta **@cleantox.mx**."))
         if st.button("Iniciar sesión con Google", type="primary"):
             st.login()
         st.stop()
     correo = (st.user.get("email") or "").lower()
     if correo not in ADMINS and not ROL_EXPLICITO(correo) and not almacen_revision.permiso(correo):
-        st.error(f"La cuenta {correo} no tiene acceso.")
+        st.error(_fechas_visible(f"La cuenta {correo} no tiene acceso."))
         if st.button("Cerrar sesión"):
             st.logout()
         st.stop()
@@ -1006,8 +1007,8 @@ def vista_oficina() -> None:
         vista = "almacen" if mi_rol == "almacen" else None
 
     # En el celular el menú lateral se abre con "☰ Menú" (arriba a la izquierda); hay que dejarle espacio
-    st.markdown("<style>@media (max-width:768px){.block-container,[data-testid='stMainBlockContainer']"
-                "{padding-top:4rem!important}}</style>", unsafe_allow_html=True)
+    st.markdown(_fechas_visible("<style>@media (max-width:768px){.block-container,[data-testid='stMainBlockContainer']"
+                "{padding-top:4rem!important}}</style>"), unsafe_allow_html=True)
     if st.session_state.pop("_cerrar_menu", False):     # en el celular, cerrar el menú tras elegir pantalla
         n = st.session_state["_n_menu"] = st.session_state.get("_n_menu", 0) + 1   # distinto cada vez
         js = ("if(window.innerWidth<=768){const b=document.querySelector(\"[data-testid='stSidebarCollapseButton'] "
@@ -1016,7 +1017,7 @@ def vista_oficina() -> None:
 
     with st.sidebar:
         st.image("logo.png", width=150)
-        st.caption(f"{usuario} · {mi_rol}")
+        st.caption(_fechas_visible(f"{usuario} · {mi_rol}"))
         if MODO_LOCAL:
             st.selectbox("Probar como", list(PANTALLAS), key="rol_prueba")
         for nombre, v in pantallas.items():
@@ -1036,29 +1037,29 @@ def vista_oficina() -> None:
             if st.button("💼 Actualizar nómina en Central", width="stretch"):
                 with st.spinner("Leyendo Nomina 2026…"):
                     n = nomina.actualizar(google(), NOMINA_SHEET_ID, SHEET_ID)
-                st.success(f"Listo: {n} renglones en la pestaña 'Nómina'.")
+                st.success(_fechas_visible(f"Listo: {n} renglones en la pestaña 'Nómina'."))
             if ALMACEN.activo and st.button("📦 Traer compras de almacén", width="stretch"):
                 try:
                     with st.spinner("Revisando compras de almacén…"):
                         r = almacen.importar_compras(ALMACEN, google(), SHEET_ID, hoy(), g)
                     refrescar()
-                    st.success(f"Gastos nuevos: {r['nuevos']} · ligados a uno que ya estaba: {r['ligar']} · "
-                               f"cancelados: {r['cancelar']}")
+                    st.success(_fechas_visible(f"Gastos nuevos: {r['nuevos']} · ligados a uno que ya estaba: {r['ligar']} · "
+                               f"cancelados: {r['cancelar']}"))
                 except almacen.ErrorAlmacen as e:
-                    st.error(str(e))
+                    st.error(_fechas_visible(str(e)))
             if st.button("🔌 Probar conexión con almacén", width="stretch"):
                 if not ALMACEN.activo:
-                    st.info("Falta poner ALMACEN_API_KEY en los secretos de la app (te la da Mitzi).")
+                    st.info(_fechas_visible("Falta poner ALMACEN_API_KEY en los secretos de la app (te la da Mitzi)."))
                 else:
                     try:
                         ALMACEN.ping()
-                        st.success("✅ Conectada con la app de almacén.")
+                        st.success(_fechas_visible("✅ Conectada con la app de almacén."))
                     except almacen.ErrorAlmacen as e:
-                        st.error(str(e))
+                        st.error(_fechas_visible(str(e)))
             if st.button("📊 Actualizar reporte semanal", width="stretch"):
                 with st.spinner("Armando reporte…"):
                     actualizar_reporte()
-                st.success("Listo: pestaña 'Reporte semanal'.")
+                st.success(_fechas_visible("Listo: pestaña 'Reporte semanal'."))
         if not MODO_LOCAL and st.button("Cerrar sesión", width="stretch"):
             st.logout()
 
@@ -1150,7 +1151,7 @@ def maps_ruta(direcciones: list[str]) -> str:
 
 
 def bloque_copiar(titulo: str, texto: str, key: str) -> None:
-    st.markdown(f"**{titulo}**")
+    st.markdown(_fechas_visible(f"**{titulo}**"))
     st.code(texto, language=None, wrap_lines=True)
     st.link_button("Abrir en WhatsApp", "https://wa.me/?text=" + urllib.parse.quote(texto), width="stretch")
 
@@ -1210,18 +1211,18 @@ def vista_plan(usuario: str) -> None:
     st.subheader("🚐 Plan de mañana")
     dia = st.date_input("Día", value=por_defecto, format="DD/MM/YYYY")
     if dia.weekday() == 5:
-        st.info("Es sábado: no se trabaja. Los servicios de sábado son reagendados.")
+        st.info(_fechas_visible("Es sábado: no se trabaja. Los servicios de sábado son reagendados."))
     servicios = [parsear_evento(ev, "Servicios CleanTox") for ev in eventos_dia(dia) if es_servicio(ev)]
     servicios = [s for s in servicios if "PAG" not in s.codigos]
     servicios.sort(key=lambda s: s.inicio or datetime.max.replace(tzinfo=TZ))
     if not servicios:
-        st.info("No hay servicios ese día en el calendario.")
+        st.info(_fechas_visible("No hay servicios ese día en el calendario."))
         return
 
     guardadas = {a.get("Event ID"): a for a in tabla("Asignaciones")}
     gente = personal()
-    st.caption(f"{DIAS[dia.weekday()]} {dia.day} {MESES[dia.month - 1]} · {len(servicios)} servicios. "
-               "En cada servicio elige primero a la **coordinadora** y después al resto.")
+    st.caption(_fechas_visible(f"{DIAS[dia.weekday()]} {dia.day} {MESES[dia.month - 1]} · {len(servicios)} servicios. "
+               "En cada servicio elige primero a la **coordinadora** y después al resto."))
 
     hist = dotacion.historial(tabla("Asignaciones"), tabla("Cierres"), tabla("Bitacora"))
     plan = []
@@ -1231,22 +1232,22 @@ def vista_plan(usuario: str) -> None:
         if kp not in st.session_state:
             st.session_state[kp] = [x.strip() for x in str(a.get("Personal", "")).split(",") if x.strip() in gente]
         with st.container(border=True):
-            st.markdown(md(f"**{hhmm(s.inicio)} · {etiqueta(s)}**"))
+            st.markdown(_fechas_visible(md(f"**{hhmm(s.inicio)} · {etiqueta(s)}**")))
             if s.direccion:
-                st.caption(md(f"📍 {s.direccion}"))
+                st.caption(_fechas_visible(md(f"📍 {s.direccion}")))
             if not es_tapete(s):
                 rec = dotacion.recomendar(hist, s.tipo_servicio, s.metros, s.banos)
                 datos_s = " · ".join(x for x in (f"{s.metros} m²" if s.metros else "",
                                                  f"{s.banos} baños" if s.banos else "") if x)
-                st.caption(md((f"📐 {datos_s} — " if datos_s else "") +
-                              dotacion.texto(rec, s.tipo_servicio, s.metros, s.banos)))
+                st.caption(_fechas_visible(md((f"📐 {datos_s} — " if datos_s else "") +
+                              dotacion.texto(rec, s.tipo_servicio, s.metros, s.banos))))
             personas = st.multiselect("Personal", gente, key=kp, placeholder="Coordinadora y equipo")
         plan.append({"s": s, "personas": personas, "cam": None, "parada": None})
 
     # --- Rutas: por camioneta, el chofer y las paradas en el orden en que se tocan
-    st.markdown("#### 🗺️ Rutas")
-    st.caption("En cada camioneta toca los servicios **en el orden de la ruta**: el primero que toques es la "
-               "1ª parada, el segundo la 2ª, etc. Para cambiar el orden, quita el servicio (✕) y vuelve a agregarlo.")
+    st.markdown(_fechas_visible("#### 🗺️ Rutas"))
+    st.caption(_fechas_visible("En cada camioneta toca los servicios **en el orden de la ruta**: el primero que toques es la "
+               "1ª parada, el segundo la 2ª, etc. Para cambiar el orden, quita el servicio (✕) y vuelve a agregarlo."))
     por_id = {p["s"].event_id: p for p in plan}
     nombre_parada = lambda eid: f"{hhmm(por_id[eid]['s'].inicio)} {etiqueta(por_id[eid]['s'])}"
 
@@ -1277,10 +1278,10 @@ def vista_plan(usuario: str) -> None:
                 st.session_state[f"pl_r_{dia}_{cam}"] = list(sug["rutas"].get(cam, []))
             sug["rutas"] = None              # ya se aplicó; los avisos se quedan visibles
         with st.expander("✨ Rutas sugeridas: revisa y ajusta", expanded=True):
-            st.caption("Personal sin asignar se calculó como 1 persona en lavados y 3 en limpiezas. "
-                       "Las entregas y recolecciones de tapete no se incluyeron: agrégalas a mano si van en ruta.")
+            st.caption(_fechas_visible("Personal sin asignar se calculó como 1 persona en lavados y 3 en limpiezas. "
+                       "Las entregas y recolecciones de tapete no se incluyeron: agrégalas a mano si van en ruta."))
             for a in sug["avisos"]:
-                st.markdown(md(f"- {a}"))
+                st.markdown(_fechas_visible(md(f"- {a}")))
     for cam in CAMIONETAS:
         kr = f"pl_r_{dia}_{cam}"
         if kr not in st.session_state:
@@ -1308,15 +1309,15 @@ def vista_plan(usuario: str) -> None:
             c1.markdown(f"**🚐 {cam}**")
             chofer_de[cam] = c2.selectbox("Chofer", [""] + choferes(), key=kch, label_visibility="collapsed",
                                           format_func=lambda x: x or "— sin chofer —")
-            ruta = st.multiselect("Paradas en orden", opciones, key=kr, format_func=nombre_parada,
+            ruta = st.multiselect("Paradas en orden", opciones, key=kr, format_func=_fechas_etiqueta(nombre_parada),
                                   placeholder="Toca la 1ª parada, luego la 2ª…")
             if ruta:
-                st.caption("  \n".join(md(f"**{n}ª** · {nombre_parada(e)}") for n, e in enumerate(ruta, 1)))
+                st.caption(_fechas_visible("  \n".join(md(f"**{n}ª** · {nombre_parada(e)}") for n, e in enumerate(ruta, 1))))
             for n, e in enumerate(ruta, 1):
                 por_id[e]["cam"], por_id[e]["parada"] = cam, n
     sin_ruta = [p["s"].cliente for p in plan if not p["cam"]]
     if sin_ruta:
-        st.caption(md("Sin camioneta: " + ", ".join(sin_ruta)))
+        st.caption(_fechas_visible(md("Sin camioneta: " + ", ".join(sin_ruta))))
 
     # avisos
     cuenta: dict[str, list[str]] = {}
@@ -1330,11 +1331,11 @@ def vista_plan(usuario: str) -> None:
     dobles = {k: v for k, v in cuenta.items() if len(v) > 1 and (
         k not in tecnicos or not all(tipo_de.get(c) for c in v) or len(v) > 3)}
     if dobles:
-        st.warning("Revisa: estas personas quedaron en más de un servicio. Solo los técnicos de lavado "
+        st.warning(_fechas_visible("Revisa: estas personas quedaron en más de un servicio. Solo los técnicos de lavado "
                    f"({', '.join(sorted(tecnicos)) or 'ninguno en Personal'}) pueden hacer varios, y solo lavados "
-                   "(máximo 3): " + "; ".join(f"{k} ({', '.join(v)})" for k, v in dobles.items()))
+                   "(máximo 3): " + "; ".join(f"{k} ({', '.join(v)})" for k, v in dobles.items())))
     sin = [p["s"].cliente for p in plan if not p["personas"] and (p["s"].codigos[:1] or [""])[0] not in ("ENT", "REC", "TAP", "ENTTAP")]
-    st.caption(f"👥 {len(cuenta)} personas asignadas · sin personal: {', '.join(sin) or 'ninguno'}")
+    st.caption(_fechas_visible(f"👥 {len(cuenta)} personas asignadas · sin personal: {', '.join(sin) or 'ninguno'}"))
 
     if st.button("💾 Guardar plan", type="primary", width="stretch"):
         gg = google()
@@ -1357,13 +1358,13 @@ def vista_plan(usuario: str) -> None:
                 else:
                     gg.agregar(SHEET_ID, "Asignaciones", datos)
         refrescar()
-        st.success("Plan guardado.")
+        st.success(_fechas_visible("Plan guardado."))
         aviso = mandar_dia_a_almacen(dia)
         if aviso:
-            st.caption(aviso)
+            st.caption(_fechas_visible(aviso))
 
     st.divider()
-    st.markdown("#### Mensajes para copiar")
+    st.markdown(_fechas_visible("#### Mensajes para copiar"))
     # 1) equipo
     equipo = "\n\n".join(f"{etiqueta(p['s'])}\n\n" + "\n".join(p["personas"])
                           for p in plan if p["personas"])
@@ -1404,9 +1405,9 @@ def vista_plan(usuario: str) -> None:
     # 4) mensaje a cada coordinadora (un toque: abre WhatsApp con el mensaje escrito)
     con_coord = [p for p in plan if p["personas"]]
     if con_coord:
-        st.markdown("**4 · Mensaje a cada coordinadora**")
-        st.caption("Abre esta pantalla en el celular de operaciones. Cada botón abre el chat de la coordinadora "
-                   "con su mensaje listo: solo toca enviar.")
+        st.markdown(_fechas_visible("**4 · Mensaje a cada coordinadora**"))
+        st.caption(_fechas_visible("Abre esta pantalla en el celular de operaciones. Cada botón abre el chat de la coordinadora "
+                   "con su mensaje listo: solo toca enviar."))
         tels = telefonos_personal()
         for p in con_coord:
             s, coord = p["s"], p["personas"][0]
@@ -1418,7 +1419,7 @@ def vista_plan(usuario: str) -> None:
                 st.link_button(f"📲 Enviar a {coord.strip()} · {hhmm(s.inicio)} {s.cliente}",
                                f"https://wa.me/52{tel}?text=" + urllib.parse.quote(texto), width="stretch")
             else:
-                st.warning(f"Falta el teléfono de {coord.strip()} en la pestaña Personal (columna Teléfono).")
+                st.warning(_fechas_visible(f"Falta el teléfono de {coord.strip()} en la pestaña Personal (columna Teléfono)."))
                 st.link_button(f"📲 Elegir chat para {coord.strip()} · {s.cliente}",
                                "https://wa.me/?text=" + urllib.parse.quote(texto), width="stretch")
 
@@ -1490,7 +1491,7 @@ def vista_agenda(usuario: str) -> None:
         a, b = st.columns(2)
         a.metric("Venta (sin IVA)", pesos(venta))
         b.metric("Por cobrar (sin IVA)", pesos(por_cobrar))
-        st.caption("No incluye los servicios del sábado (reagendados).")
+        st.caption(_fechas_visible("No incluye los servicios del sábado (reagendados)."))
 
 
 def avisos_oficina(usuario: str, tardes: set, servicios: list) -> None:
@@ -1507,10 +1508,10 @@ def avisos_oficina(usuario: str, tardes: set, servicios: list) -> None:
                 and b.get("Fecha servicio", "") >= hace14 and b.get("Event ID") not in pagados]
     if sin_pago:
         with st.expander(f"🔒 Terminados sin pago ({len(sin_pago)})", expanded=True):
-            st.caption("Se quitan de aquí en cuanto se registra un pago del servicio (en su ficha → Cobro).")
+            st.caption(_fechas_visible("Se quitan de aquí en cuanto se registra un pago del servicio (en su ficha → Cobro)."))
             for b in sin_pago:
-                st.markdown(md(f"**{b.get('Cliente')}** · {b.get('Fecha servicio')} · {b.get('Coordinadora')}  \n"
-                               f"_{b.get('Notas') or 'sin motivo'}_"))
+                st.markdown(_fechas_visible(md(f"**{b.get('Cliente')}** · {b.get('Fecha servicio')} · {b.get('Coordinadora')}  \n"
+                               f"_{b.get('Notas') or 'sin motivo'}_")))
                 if st.button("Abrir ficha", key=f"sp_{b.get('ID')}"):
                     ir(ver=b.get("Event ID"))
 
@@ -1521,16 +1522,16 @@ def avisos_oficina(usuario: str, tardes: set, servicios: list) -> None:
         if no_llegan:
             with st.expander(f"🏦 Transferencias que no han llegado al banco ({len(no_llegan)}) · "
                              f"{pesos(g.sumar(no_llegan))}", expanded=True):
-                st.caption("La coordinadora las reportó hace más de 48 h y no aparece el depósito en BanBajío. "
-                           "Pide el comprobante al cliente y revisa que la cuenta destino sea la de CleanTox.")
+                st.caption(_fechas_visible("La coordinadora las reportó hace más de 48 h y no aparece el depósito en BanBajío. "
+                           "Pide el comprobante al cliente y revisa que la cuenta destino sea la de CleanTox."))
                 for p in no_llegan:
-                    st.markdown(md(f":red[**{pesos(p['Monto'])}**] {p.get('Cliente', '')} · servicio "
+                    st.markdown(_fechas_visible(md(f":red[**{pesos(p['Monto'])}**] {p.get('Cliente', '')} · servicio "
                                    f"{p.get('Fecha servicio', '')} · reportó {p.get('Registró', '')} "
-                                   f"el {str(p.get('Registrado', ''))[:10]}"))
+                                   f"el {str(p.get('Registrado', ''))[:10]}")))
                     for m in quiza.get(p.get("ID"), []):
-                        st.caption(md(f"¿Será este depósito? {m.get('Fecha')} · {m.get('Importe')} de "
+                        st.caption(_fechas_visible(md(f"¿Será este depósito? {m.get('Fecha')} · {m.get('Importe')} de "
                                       f"{m.get(conciliacion.COL_CONTRA, '')} · {m.get('Concepto', '')}. "
-                                      f"Si sí, confírmalo en 'Pagos por confirmar'."))
+                                      f"Si sí, confírmalo en 'Pagos por confirmar'.")))
                     if st.button("Abrir ficha", key=f"nl_{p.get('ID')}"):
                         ir(ver=p.get("Event ID"))
                 if st.button("🔄 Revisar banco ahora", key="conciliar_ya"):
@@ -1540,7 +1541,7 @@ def avisos_oficina(usuario: str, tardes: set, servicios: list) -> None:
                     st.rerun()
     aviso_c = st.session_state.pop("aviso_conc", None)
     if aviso_c:
-        st.success(aviso_c)
+        st.success(_fechas_visible(aviso_c))
     if rol(usuario) in ("dueña", "administración", "rrhh"):
         depositos_sin_identificar(usuario)
         pagos_directos_pendientes()
@@ -1549,14 +1550,14 @@ def avisos_oficina(usuario: str, tardes: set, servicios: list) -> None:
     if sin_llegada:
         with st.expander(f"⏰ Sin llegada registrada hoy ({len(sin_llegada)})"):
             for s in sin_llegada:
-                st.markdown(md(f"**{hhmm(s.inicio)}** {s.cliente}"))
+                st.markdown(_fechas_visible(md(f"**{hhmm(s.inicio)}** {s.cliente}")))
 
     if pend:
         with st.expander(f"💵 Pagos por confirmar ({len(pend)}) · {pesos(g.sumar(pend))}"):
             for p in pend:
-                st.markdown(md(f"**{pesos(p['Monto'])}** {p.get('Método', '')} · {p.get('Cliente', '')} · "
+                st.markdown(_fechas_visible(md(f"**{pesos(p['Monto'])}** {p.get('Método', '')} · {p.get('Cliente', '')} · "
                                f"{p.get('Registró', '')} · {p.get('Registrado', '')}"
-                               + (f" · _{p['Notas']}_" if p.get("Notas") else "")))
+                               + (f" · _{p['Notas']}_" if p.get("Notas") else ""))))
                 c1, c2 = st.columns(2)
                 if c1.button("Confirmar", key=f"ok_{p['ID']}", width="stretch"):
                     gg.cambiar_estado(SHEET_ID, p["_fila"], g.CONFIRMADO, usuario); refrescar(); st.rerun()
@@ -1571,15 +1572,15 @@ def avisos_oficina(usuario: str, tardes: set, servicios: list) -> None:
     if bajas:
         with st.expander(f"⚠️ Calificaciones bajas, 7 días ({len(bajas)})"):
             for c in bajas:
-                st.markdown(md(f"**{c.get('Cliente')}** {c.get('Fecha servicio')} · Satisfacción {c.get('Satisfacción')}"
-                               f" · Trato {c.get('Trato')} · {c.get('Comentarios') or ''} · Tel {c.get('Teléfono')}"))
+                st.markdown(_fechas_visible(md(f"**{c.get('Cliente')}** {c.get('Fecha servicio')} · Satisfacción {c.get('Satisfacción')}"
+                               f" · Trato {c.get('Trato')} · {c.get('Comentarios') or ''} · Tel {c.get('Teléfono')}")))
 
 
 def lista_aprobacion(e: dict, usuario: str) -> None:
     quitar = g.numero(e.get("Cantidad")) < 0
-    st.markdown(md(f"{'➖ Quitar ' if quitar else ''}**{e.get('Concepto')}** × {abs(g.numero(e.get('Cantidad'))):g} = "
+    st.markdown(_fechas_visible(md(f"{'➖ Quitar ' if quitar else ''}**{e.get('Concepto')}** × {abs(g.numero(e.get('Cantidad'))):g} = "
                    f"{'−' if quitar else ''}{pesos(abs(g.numero(e.get('Importe sin IVA'))))} + IVA · {e.get('Cliente')} · "
-                   f"{e.get('Registró')}"))
+                   f"{e.get('Registró')}")))
     if puede_aprobar(usuario):
         c1, c2 = st.columns(2)
         for col, est, k in ((c1, "Aprobado", "ap"), (c2, "Rechazado", "re")):
@@ -1588,18 +1589,18 @@ def lista_aprobacion(e: dict, usuario: str) -> None:
                     "Estado": est, "Aprobó": usuario, "Fecha aprobación": datetime.now(TZ).strftime("%Y-%m-%d %H:%M")})
                 refrescar(); st.rerun()
     else:
-        st.caption("Aprueban rrhh o administración")
+        st.caption(_fechas_visible("Aprueban rrhh o administración"))
 
 
 def vista_recompra(usuario: str) -> None:
     gg = google()
     st.subheader("📞 Clientes para recontactar")
     lista = recontactar()
-    st.caption(f"{len(lista)} cliente(s) cumplieron su plazo sin nuevo servicio. Los más antiguos primero.")
+    st.caption(_fechas_visible(f"{len(lista)} cliente(s) cumplieron su plazo sin nuevo servicio. Los más antiguos primero."))
     for r in lista[:80]:
         with st.container(border=True):
-            st.markdown(md(f"**{r['cliente']}** · {r['tel']}  \núltimo servicio: {r['ultimo']:%d/%m/%Y} "
-                           f"({r['tipo']}) · hace {r.get('pasaron', r['meses'])} meses"))
+            st.markdown(_fechas_visible(md(f"**{r['cliente']}** · {r['tel']}  \núltimo servicio: {r['ultimo']:%d/%m/%Y} "
+                           f"({r['tipo']}) · hace {r.get('pasaron', r['meses'])} meses")))
             primer = (r["cliente"].split() or [""])[0]
             texto = ("Hola, buen día! Le saluda CleanTox 💚 Espero se encuentre muy bien. Hace tiempo realizamos "
                      "su último servicio de limpieza ¿Le gustaría agendar nuevamente? Con gusto le comparto "
@@ -1617,7 +1618,7 @@ def ficha(event_id: str, usuario: str) -> None:
         ir(ver=None)
     ev = evento(event_id)
     if not ev:
-        st.error("Este servicio ya no existe o fue cancelado.")
+        st.error(_fechas_visible("Este servicio ya no existe o fue cancelado."))
         return
     s = parsear_evento(ev, "Servicios CleanTox")
     ec = cuenta(s)
@@ -1630,47 +1631,47 @@ def ficha(event_id: str, usuario: str) -> None:
               else f"🟠 Falta {pm(pendiente)} + IVA")
 
     st.subheader(md(s.cliente))
-    st.caption(md(f"{DIAS[fecha_servicio(s).weekday()]} {fecha_servicio(s):%d/%m} · {hhmm(s.inicio)}–{hhmm(s.fin)} · "
-                  f"{s.tipo_servicio}") + f"  \n{estado}" + ("  ·  🚫 sin fotos" if s.no_fotos else ""))
+    st.caption(_fechas_visible(md(f"{DIAS[fecha_servicio(s).weekday()]} {fecha_servicio(s):%d/%m} · {hhmm(s.inicio)}–{hhmm(s.fin)} · "
+                  f"{s.tipo_servicio}") + f"  \n{estado}" + ("  ·  🚫 sin fotos" if s.no_fotos else "")))
 
     t1, t2, t3, t4 = st.tabs(["Datos", "Cobro", "Coordinadora", "Cierre"])
 
     with t1:
         if s.direccion:
-            st.markdown(f"📍 {md(s.direccion)}")
+            st.markdown(_fechas_visible(f"📍 {md(s.direccion)}"))
             st.link_button("Abrir en Google Maps", "https://www.google.com/maps/search/?api=1&query="
                            + urllib.parse.quote(s.direccion), width="stretch")
         if s.telefono:
-            st.markdown(f"📞 {s.telefono}" + (f"  ·  ✉️ {s.email}" if s.email else ""))
+            st.markdown(_fechas_visible(f"📞 {s.telefono}" + (f"  ·  ✉️ {s.email}" if s.email else "")))
             c1, c2 = st.columns(2)
             c1.link_button("Llamar", f"tel:+52{negocio.tel10(s.telefono)}", width="stretch")
             c2.link_button("WhatsApp", wa(s.telefono, ""), width="stretch")
         if s.origen:
-            st.caption(f"Origen: {md(s.origen)}")
+            st.caption(_fechas_visible(f"Origen: {md(s.origen)}"))
         if s.conceptos:
-            st.dataframe(pd.DataFrame([{
+            st.dataframe(_fechas_visible(pd.DataFrame([{
                 "Concepto": c.texto,
                 "Cant.": str(c.cantidad) if c.monto_unitario is not None else "",
                 "Importe": pesos(c.importe) if c.importe is not None else "",
-            } for c in s.conceptos]), hide_index=True, width="stretch")
+            } for c in s.conceptos])), hide_index=True, width="stretch")
         for a in s.alertas:
-            st.warning(md(a), icon="⚠️")
+            st.warning(_fechas_visible(md(a)), icon="⚠️")
         if s.link_calendar:
             st.link_button("Abrir en Google Calendar", s.link_calendar, width="stretch")
 
         seccion_almacen_servicio(s)
     with t2:
-        st.markdown(f"**Precio sin IVA:** {pm(s.base)}  \n<small>{md(s.base_fuente)}</small>", unsafe_allow_html=True)
+        st.markdown(_fechas_visible(f"**Precio sin IVA:** {pm(s.base)}  \n<small>{md(s.base_fuente)}</small>"), unsafe_allow_html=True)
         if ec["extras"] or ec["extras_por_aprobar"]:
-            st.markdown(f"Extras aprobados: {pm(ec['extras'])}" +
-                        (f" · por aprobar: {pm(ec['extras_por_aprobar'])}" if ec["extras_por_aprobar"] else ""))
+            st.markdown(_fechas_visible(f"Extras aprobados: {pm(ec['extras'])}" +
+                        (f" · por aprobar: {pm(ec['extras_por_aprobar'])}" if ec["extras_por_aprobar"] else "")))
         if s.cobro_en_entrega:
-            st.markdown(f"🚚 Tapete por cobrar en la entrega: {pm(s.cobro_en_entrega)} + IVA")
-        st.markdown(f"Anticipo: {pm(s.anticipo)} {md(s.anticipo_metodo or '(sin forma de pago)')}")
+            st.markdown(_fechas_visible(f"🚚 Tapete por cobrar en la entrega: {pm(s.cobro_en_entrega)} + IVA"))
+        st.markdown(_fechas_visible(f"Anticipo: {pm(s.anticipo)} {md(s.anticipo_metodo or '(sin forma de pago)')}"))
         for p in g.pagos_de_evento(tabla("Pagos"), s.event_id):
             icono = "✔" if p.get("Estado") == g.CONFIRMADO else "⏳"
-            st.caption(md(f"{icono} {pesos(p['Monto'])} · {p.get('Método', '')} · {p.get('Estado', '')} · "
-                          f"{p.get('Registró', '')}"))
+            st.caption(_fechas_visible(md(f"{icono} {pesos(p['Monto'])} · {p.get('Método', '')} · {p.get('Estado', '')} · "
+                          f"{p.get('Registró', '')}")))
         if pendiente:
             a, b = st.columns(2)
             a.metric("Falta en efectivo", pesos(ec["efectivo"]))
@@ -1683,9 +1684,9 @@ def ficha(event_id: str, usuario: str) -> None:
                     ref = st.text_input("Referencia / folio (opcional)")
                     if st.form_submit_button("Registrar", width="stretch"):
                         if monto <= 0:
-                            st.error("El monto debe ser mayor a cero.")
+                            st.error(_fechas_visible("El monto debe ser mayor a cero."))
                         elif pago_repetido(s, monto, metodo):
-                            st.error("Ya hay un pago igual registrado hace unos minutos.")
+                            st.error(_fechas_visible("Ya hay un pago igual registrado hace unos minutos."))
                         else:
                             google().agregar_pago(SHEET_ID, fecha_servicio=fecha_servicio(s).isoformat(),
                                                   event_id=s.event_id, cliente=s.cliente, monto=monto, metodo=metodo,
@@ -1693,30 +1694,30 @@ def ficha(event_id: str, usuario: str) -> None:
                                                   anticipo=anticipo_para_pago(s))
                             refrescar(); st.rerun()
         elif ec["liquidado"]:
-            st.success("✅ Liquidado")
+            st.success(_fechas_visible("✅ Liquidado"))
         for e in [x for x in g.de_evento(tabla("Extras servicio"), s.event_id) if x.get("Estado") == "Por aprobar"]:
             lista_aprobacion(e, usuario)
 
     with t3:
-        st.markdown(f"📍 Llegada: **{hhmm(horas['llegada'])}** · 🏁 Salida: **{hhmm(horas['salida'])}**"
-                    + (f"  \nCoordinadora: **{md(horas['coordinadora'])}**" if horas["coordinadora"] else ""))
+        st.markdown(_fechas_visible(f"📍 Llegada: **{hhmm(horas['llegada'])}** · 🏁 Salida: **{hhmm(horas['salida'])}**"
+                    + (f"  \nCoordinadora: **{md(horas['coordinadora'])}**" if horas["coordinadora"] else "")))
         link = enlaces.crear_link(APP_URL, LINK_SECRET, s.event_id, fecha_servicio(s))
         texto = (f"Servicio CleanTox {hhmm(s.inicio)} – {s.cliente}. "
                  f"Aquí ves la dirección, lo que se hace y cuánto cobrar: {link}")
         st.link_button("📲 Mandar link por WhatsApp", wa("", texto), width="stretch")
-        st.caption("¿WhatsApp Web en otro navegador? Copia el mensaje con 📋:")
+        st.caption(_fechas_visible("¿WhatsApp Web en otro navegador? Copia el mensaje con 📋:"))
         st.code(texto, language=None, wrap_lines=True)
 
     with t4:
         if not cierre:
-            st.info("Todavía no hay cierre con el cliente.")
+            st.info(_fechas_visible("Todavía no hay cierre con el cliente."))
         else:
-            st.markdown(md(f"Firmó **{cierre.get('Nombre de quien firma')}**  \nSatisfacción {cierre.get('Satisfacción')}"
-                           f" · Trato {cierre.get('Trato')} · Agendar: {cierre.get('Agendar de nuevo') or '—'}"))
+            st.markdown(_fechas_visible(md(f"Firmó **{cierre.get('Nombre de quien firma')}**  \nSatisfacción {cierre.get('Satisfacción')}"
+                           f" · Trato {cierre.get('Trato')} · Agendar: {cierre.get('Agendar de nuevo') or '—'}")))
             if cierre.get("Comentarios"):
-                st.caption(md(cierre["Comentarios"]))
+                st.caption(_fechas_visible(md(cierre["Comentarios"])))
             if cierre.get("Tareas pendientes"):
-                st.warning(md("Pendiente: " + cierre["Tareas pendientes"]))
+                st.warning(_fechas_visible(md("Pendiente: " + cierre["Tareas pendientes"])))
             link = enlaces.crear_link_comprobante(APP_URL, LINK_SECRET, s.event_id)
             primer = (s.cliente.split() or [""])[0]
             texto = (f"Hola {primer}, gracias por confiar en CleanTox 💚. Aquí está el comprobante de su "
@@ -1750,13 +1751,13 @@ def depositos_sin_identificar(usuario: str) -> None:
         return
     servs = servicios_ventana()
     with st.expander(f"🏦 Depósitos sin identificar ({len(libres)}) · ¿de qué cliente son?"):
-        st.caption("Llegaron al banco pero no tienen el nombre de un cliente del calendario. Revisa el comprobante "
-                   "en WhatsApp y elige el servicio. Si no es de un cliente (préstamo, devolución…), márcalo.")
+        st.caption(_fechas_visible("Llegaron al banco pero no tienen el nombre de un cliente del calendario. Revisa el comprobante "
+                   "en WhatsApp y elige el servicio. Si no es de un cliente (préstamo, devolución…), márcalo."))
         for m in libres:
             mid = str(m.get(conciliacion.COL_ID) or m["_fila"])
             monto = g.numero(m.get("Importe"))
-            st.markdown(md(f"**{pesos(monto)}** · {m.get('Fecha')} · de **{m.get(conciliacion.COL_CONTRA, '')}**"
-                           f" · {m.get('Concepto', '')}"))
+            st.markdown(_fechas_visible(md(f"**{pesos(monto)}** · {m.get('Fecha')} · de **{m.get(conciliacion.COL_CONTRA, '')}**"
+                           f" · {m.get('Concepto', '')}")))
             nombre, por_monto = conciliacion.candidatos(m, servs, lambda s: cuenta(s)["pendiente"])
             sugeridos = {s.event_id: s for s in (por_monto + nombre)}
             otros = {s.event_id: s for s in servs if s.event_id not in sugeridos
@@ -1764,7 +1765,7 @@ def depositos_sin_identificar(usuario: str) -> None:
             opciones = list(sugeridos) + sorted(otros, key=lambda e: fecha_servicio(otros[e]), reverse=True)
             todos = {**sugeridos, **otros}
             if not opciones:
-                st.caption("No hay servicios con saldo pendiente en esas fechas.")
+                st.caption(_fechas_visible("No hay servicios con saldo pendiente en esas fechas."))
             a, b = st.columns([3, 1])
             eid = a.selectbox("Servicio", opciones, key=f"dep_s_{mid}", label_visibility="collapsed",
                               format_func=lambda e: ("⭐ " if e in sugeridos else "") +
@@ -1807,8 +1808,8 @@ def pagos_directos_pendientes() -> None:
     if not pend:
         return
     with st.expander(f"💬 Dijeron que pagaron directo y no ha llegado ({len(pend)})", expanded=True):
-        st.caption("La coordinadora marcó que el cliente paga directo a la oficina hace más de 24 h y no hay "
-                   "depósito ni pago registrado. Revisa WhatsApp o mándale recordatorio al cliente (desde Cobranza).")
+        st.caption(_fechas_visible("La coordinadora marcó que el cliente paga directo a la oficina hace más de 24 h y no hay "
+                   "depósito ni pago registrado. Revisa WhatsApp o mándale recordatorio al cliente (desde Cobranza)."))
         for b in pend:
             a, c = st.columns([4, 1])
             a.markdown(md(f":red[**{b.get('Cliente')}**] · servicio {b.get('Fecha servicio')} · "
@@ -1853,10 +1854,10 @@ def mostrar_anticipos_futuros() -> None:
         return
     total = sum(x["monto"] for x in fut)
     with st.expander(f"⏳ Anticipos de servicios por venir: {pesos(total)} ({len(fut)} servicios)"):
-        st.caption("Dinero que ya entró por servicios de mañana en adelante. No cuenta como venta todavía: "
-                   "pasa a la venta el día del servicio. Si el cliente cancela, no es venta (salvo penalización).")
+        st.caption(_fechas_visible("Dinero que ya entró por servicios de mañana en adelante. No cuenta como venta todavía: "
+                   "pasa a la venta el día del servicio. Si el cliente cancela, no es venta (salvo penalización)."))
         for x in fut:
-            st.markdown(md(f"{x['fecha']:%d/%m} · **{x['cliente']}** · {x['tipo']} · {pesos(x['monto'])}"))
+            st.markdown(_fechas_visible(md(f"{x['fecha']:%d/%m} · **{x['cliente']}** · {x['tipo']} · {pesos(x['monto'])}")))
 
 
 def vista_cobranza(usuario: str) -> None:
@@ -1866,7 +1867,7 @@ def vista_cobranza(usuario: str) -> None:
     for _ in range(6):
         meses.append(d)
         d = (d - timedelta(days=1)).replace(day=1)
-    mes = st.selectbox("Mes", meses, format_func=lambda m: f"{MESES[m.month - 1]} {m.year}",
+    mes = st.selectbox("Mes", meses, format_func=_fechas_etiqueta(lambda m: f"{MESES[m.month - 1]} {m.year}"),
                        label_visibility="collapsed")
     servicios = [parsear_evento(ev, "Servicios CleanTox") for ev in eventos_mes(mes.year, mes.month)
                  if es_servicio(ev)]
@@ -1879,26 +1880,26 @@ def vista_cobranza(usuario: str) -> None:
     c2.metric("Cobrado (sin IVA)", pesos(r["cobrado"]))
     c3.metric("Por cobrar", pesos(r["por_cobrar"]), f"{r['clientes_deben']} clientes", delta_color="off")
     if r["de_mas"] or r["sin_precio"]:
-        st.caption(f"Cobrado de más que el calendario: {pesos(r['de_mas'])} · "
-                   f"Servicios sin precio: {r['sin_precio']} → corrige el precio en el calendario.")
+        st.caption(_fechas_visible(f"Cobrado de más que el calendario: {pesos(r['de_mas'])} · "
+                   f"Servicios sin precio: {r['sin_precio']} → corrige el precio en el calendario."))
     sabados = [s for s in servicios if not cobranza.cuenta_como_venta(s)]
     faltan = len([s for s in servicios if fecha_servicio(s) > hoy() and not cobranza.es_sabado(s)])
     if faltan:
-        st.caption(f"Faltan {faltan} servicios por hacer este mes (no cuentan todavía).")
+        st.caption(_fechas_visible(f"Faltan {faltan} servicios por hacer este mes (no cuentan todavía)."))
     if mes == hoy().replace(day=1):
         mostrar_anticipos_futuros()
     adelantado = cobranza.por_reagendar(servicios, tabla("Pagos"), tabla("Cobros externos"))
     if sabados:
-        st.caption(f"No cuentan {len(sabados)} servicios de sábado (reagendados, ese día no se trabaja). "
-                   "Los sábados con anticipo sí cuentan: el anticipo queda como penalización.")
+        st.caption(_fechas_visible(f"No cuentan {len(sabados)} servicios de sábado (reagendados, ese día no se trabaja). "
+                   "Los sábados con anticipo sí cuentan: el anticipo queda como penalización."))
     if adelantado:
         with st.expander(f"💵 Pagados por adelantado, por reagendar ({len(adelantado)})"):
-            st.caption("Pagos ligados a un servicio en sábado (sin fecha nueva). No es pago de más: al darle fecha, "
-                       "anota el pago como anticipo en el evento nuevo y borra el del sábado.")
+            st.caption(_fechas_visible("Pagos ligados a un servicio en sábado (sin fecha nueva). No es pago de más: al darle fecha, "
+                       "anota el pago como anticipo en el evento nuevo y borra el del sábado."))
             for x in adelantado:
                 partes = [f"pagado {pesos(x['pagado'])}" if x["pagado"] else "",
                           f"anticipo en calendario {pesos(x['anticipo_calendario'])}" if x["anticipo_calendario"] else ""]
-                st.markdown(md(f"**{x['cliente']}** · {x['tipo']} · " + " · ".join(p for p in partes if p)))
+                st.markdown(_fechas_visible(md(f"**{x['cliente']}** · {x['tipo']} · " + " · ".join(p for p in partes if p))))
 
     filtro = st.segmented_control("Ver", ["Por revisar", "Todos"], default="Por revisar",
                                   label_visibility="collapsed")
@@ -1909,7 +1910,7 @@ def vista_cobranza(usuario: str) -> None:
             continue
         cifra = f" · {pesos(abs(c['saldo']))}" if c["estado"] != "Al corriente" else ""
         with st.expander(f"{icono[c['estado']]} {c['cliente']} · {c['estado']}{cifra}"):
-            st.caption(f"Vendido {pesos(c['venta'])} · Cobrado {pesos(c['cobrado'])} (sin IVA)")
+            st.caption(_fechas_visible(f"Vendido {pesos(c['venta'])} · Cobrado {pesos(c['cobrado'])} (sin IVA)"))
             for sv in c["servicios"]:
                 a, b = st.columns([4, 1])
                 a.markdown(md(f"{sv['fecha'][8:]}/{sv['fecha'][5:7]} · {sv['tipo']} · venta {pesos(sv['venta'])}"
@@ -1917,8 +1918,8 @@ def vista_cobranza(usuario: str) -> None:
                 if b.button("Ficha", key=f"cb_f_{sv['event_id']}"):
                     ir(ver=sv["event_id"], vista=None)
             if c["estado"] == "Debe":
-                st.markdown(md(f"Para liquidar: **{pesos(calculos.cobrar(c['saldo'], 'Efectivo'))}** en efectivo "
-                               f"o **{pesos(calculos.cobrar(c['saldo'], 'Transferencia'))}** por transferencia."))
+                st.markdown(_fechas_visible(md(f"Para liquidar: **{pesos(calculos.cobrar(c['saldo'], 'Efectivo'))}** en efectivo "
+                               f"o **{pesos(calculos.cobrar(c['saldo'], 'Transferencia'))}** por transferencia.")))
                 if c["telefono"]:
                     primer = (c["cliente"].split() or [""])[0]
                     texto = (f"Hola {primer}, le escribimos de CleanTox 💚. Según nuestro registro queda pendiente "
@@ -1926,9 +1927,9 @@ def vista_cobranza(usuario: str) -> None:
                              f"¿Nos podría ayudar a confirmar su pago? ¡Muchas gracias!")
                     st.link_button("Recordar pago por WhatsApp", wa(c["telefono"], texto))
             with st.form(f"cobro_{i}"):
-                st.markdown("**Registrar un cobro que ya entró** (banco, WhatsApp, efectivo en oficina)")
+                st.markdown(_fechas_visible("**Registrar un cobro que ya entró** (banco, WhatsApp, efectivo en oficina)"))
                 opciones = {sv["event_id"]: f"{sv['fecha']} · {sv['tipo']}" for sv in c["servicios"]}
-                eid = st.selectbox("Servicio", list(opciones), format_func=opciones.get)
+                eid = st.selectbox("Servicio", list(opciones), format_func=_fechas_etiqueta(opciones.get))
                 f1, f2 = st.columns(2)
                 monto = f1.number_input("Monto recibido", min_value=0.0, step=50.0)
                 metodo = f2.selectbox("Método", METODOS, index=1)
@@ -1975,14 +1976,14 @@ def vista_novedades(usuario: str) -> None:
         refrescar(); st.rerun()
     solo = st.toggle("Solo lo importante", value=False)
     if not lista:
-        st.caption("Sin movimientos en los últimos días.")
+        st.caption(_fechas_visible("Sin movimientos en los últimos días."))
     dia_previo = None
     for i, n in enumerate(lista):
         if solo and not n["importante"]:
             continue
         dia = n["cuando"].date()
         if dia != dia_previo:
-            st.markdown(f"**{'Hoy' if dia == hoy() else 'Ayer' if dia == hoy() - timedelta(days=1) else f'{dia:%d/%m}'}**")
+            st.markdown(_fechas_visible(f"**{'Hoy' if dia == hoy() else 'Ayer' if dia == hoy() - timedelta(days=1) else f'{dia:%d/%m}'}**"))
             dia_previo = dia
         nueva = visto is None or n["cuando"] > visto
         texto = f"{n['icono']} {n['cuando']:%H:%M} · {n['texto']}"
@@ -2134,8 +2135,8 @@ def datos_resultados(anio: int, mes_actual: int, _dia: str) -> dict:
 
 def vista_resultados(usuario: str) -> None:
     st.header("📈 Estado de resultados 2026")
-    st.caption("Ventas − IVA − costo directo − gastos de operación − impuestos − nómina directiva = lo que queda "
-               "para dividendos. Sale de FIN2026; el mes en curso es preliminar.")
+    st.caption(_fechas_visible("Ventas − IVA − costo directo − gastos de operación − impuestos − nómina directiva = lo que queda "
+               "para dividendos. Sale de FIN2026; el mes en curso es preliminar."))
     a, b = st.columns([3, 1])
     if b.button("🔄 Actualizar", width="stretch", key="res_act"):
         try:
@@ -2149,11 +2150,11 @@ def vista_resultados(usuario: str) -> None:
             r = datos_resultados(hoy.year, hoy.month, hoy.strftime("%Y-%m-%d"))
     except Exception as e:
         estado_http = getattr(getattr(e, "resp", None), "status", "")
-        st.error(f"No se pudo leer FIN2026 ({type(e).__name__} {estado_http}). Intenta de nuevo con 🔄.")
+        st.error(_fechas_visible(f"No se pudo leer FIN2026 ({type(e).__name__} {estado_http}). Intenta de nuevo con 🔄."))
         return
     estados = r["estados"]
     if not estados:
-        st.info("Todavía no hay meses en FIN2026.")
+        st.info(_fechas_visible("Todavía no hay meses en FIN2026."))
         return
     nombres = [e["mes"].capitalize() + (" (preliminar)" if e["preliminar"] else "") for e in estados]
     cerrados = [e for e in estados if not e["preliminar"]]
@@ -2165,8 +2166,8 @@ def vista_resultados(usuario: str) -> None:
     else:
         e = estados[nombres.index(eleccion)]
     if e["preliminar"]:
-        st.warning("Mes en curso: los gastos salen de Gastos 2026, la nómina semanal y los cargos del banco. "
-                   "Se vuelve definitivo cuando copias los gastos a −" + e["mes"] + ".")
+        st.warning(_fechas_visible("Mes en curso: los gastos salen de Gastos 2026, la nómina semanal y los cargos del banco. "
+                   "Se vuelve definitivo cuando copias los gastos a −" + e["mes"] + "."))
 
     c1, c2, c3, c4 = st.columns(4)
     pct = (lambda x: f"{x / e['netas'] * 100:.1f}%") if e["netas"] else (lambda x: "—")
@@ -2193,28 +2194,28 @@ def vista_resultados(usuario: str) -> None:
                     f'{"font-weight:700;" if fuerte else ""}{color}">{pesos0(m)}</td>'
                     f'<td style="padding:6px 4px;text-align:right;color:#6b6b6b;vertical-align:top">{p}</td></tr>')
     html.append("</table>")
-    st.markdown("".join(html), unsafe_allow_html=True)
-    st.caption("El % es contra ventas netas: de cada $100 que son de CleanTox, cuántos se van en ese concepto.")
+    st.markdown(_fechas_visible("".join(html)), unsafe_allow_html=True)
+    st.caption(_fechas_visible("El % es contra ventas netas: de cada $100 que son de CleanTox, cuántos se van en ese concepto."))
     if e["impuestos_netos"] < 0:
-        st.caption(f"Impuestos: pagaste al SAT {pesos0(e['sat'])} y cobraste {pesos0(e['iva'])} de IVA; la "
-                   "diferencia a tu favor sale del IVA acreditable de tus gastos y facturas. Revísalo con Janett.")
+        st.caption(_fechas_visible(f"Impuestos: pagaste al SAT {pesos0(e['sat'])} y cobraste {pesos0(e['iva'])} de IVA; la "
+                   "diferencia a tu favor sale del IVA acreditable de tus gastos y facturas. Revísalo con Janett."))
     if e["kibrit"]:
-        st.caption(f"Facturas Kibrit del periodo ({pesos0(e['kibrit'])}) no cuentan como gasto: el dinero regresa "
-                   "en efectivo. La comisión sí está en Oficina.")
+        st.caption(_fechas_visible(f"Facturas Kibrit del periodo ({pesos0(e['kibrit'])}) no cuentan como gasto: el dinero regresa "
+                   "en efectivo. La comisión sí está en Oficina."))
 
     st.subheader("Mes por mes")
-    st.caption("Margen bruto = cuánto te deja cada $100 vendidos después de pagar el costo de hacer el servicio. "
-               "Para dividendos = lo que sobró ese mes después de todo, incluido el sueldo de ustedes.")
-    st.dataframe(pd.DataFrame([{
+    st.caption(_fechas_visible("Margen bruto = cuánto te deja cada $100 vendidos después de pagar el costo de hacer el servicio. "
+               "Para dividendos = lo que sobró ese mes después de todo, incluido el sueldo de ustedes."))
+    st.dataframe(_fechas_visible(pd.DataFrame([{
         "Mes": n, "Ventas": x["ventas"], "Ventas netas": x["netas"], "Utilidad bruta": x["bruta"],
         "Margen bruto": (x["bruta"] / x["netas"] * 100) if x["netas"] else 0,
         "Gastos operación": x["operacion_total"], "Utilidad operación": x["util_operacion"],
         "Nómina directiva": x["directiva"], "Para dividendos": x["dividendos"]} for n, x in zip(nombres, estados)])
         .style.format({c: "${:,.0f}" for c in ["Ventas", "Ventas netas", "Utilidad bruta", "Gastos operación",
                                                  "Utilidad operación", "Nómina directiva", "Para dividendos"]}
-                      | {"Margen bruto": "{:.1f}%"}),
+                      | {"Margen bruto": "{:.1f}%"})),
         hide_index=True, width="stretch")
-    st.caption(f"Calculado {r['calculado']}. Ventas con IVA según FIN2026; IVA = 16% de lo cobrado en BanBajío.")
+    st.caption(_fechas_visible(f"Calculado {r['calculado']}. Ventas con IVA según FIN2026; IVA = 16% de lo cobrado en BanBajío."))
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -2241,7 +2242,7 @@ def vista_indicadores(usuario: str) -> None:
             r = datos_resultados(hoy.year, hoy.month, hoy.strftime("%Y-%m-%d"))
     except Exception as e:
         estado_http = getattr(getattr(e, "resp", None), "status", "")
-        st.error(f"No se pudo leer FIN ({type(e).__name__} {estado_http}). Intenta de nuevo con 🔄.")
+        st.error(_fechas_visible(f"No se pudo leer FIN ({type(e).__name__} {estado_http}). Intenta de nuevo con 🔄."))
         return
     v26, v25 = d["v26"], d["v25"]
     estados = {e["mes"]: e for e in r["estados"]}
@@ -2275,23 +2276,23 @@ def vista_indicadores(usuario: str) -> None:
                       "Ticket 2026": (x26.get("ventas", 0) / x26["servicios"]) if x26.get("servicios") else 0,
                       "Ventas 2025": x25.get("ventas", 0), "Ventas 2026": x26.get("ventas", 0),
                       "Mano de obra por servicio": (mo / x26["servicios"]) if x26.get("servicios") and e else 0})
-    st.caption("Mano de obra por servicio = lo que pagas de nómina operativa, tapetes y mármol ÷ número de servicios. "
-               "Si sube mientras el ticket no sube, cada servicio te deja menos.")
-    st.dataframe(pd.DataFrame(filas).style.format(
+    st.caption(_fechas_visible("Mano de obra por servicio = lo que pagas de nómina operativa, tapetes y mármol ÷ número de servicios. "
+               "Si sube mientras el ticket no sube, cada servicio te deja menos."))
+    st.dataframe(_fechas_visible(pd.DataFrame(filas).style.format(
         {"Servicios 2025": "{:,.0f}", "Servicios 2026": "{:,.0f}", "Ticket 2025": "${:,.0f}", "Ticket 2026": "${:,.0f}",
-         "Ventas 2025": "${:,.0f}", "Ventas 2026": "${:,.0f}", "Mano de obra por servicio": "${:,.0f}"}),
+         "Ventas 2025": "${:,.0f}", "Ventas 2026": "${:,.0f}", "Mano de obra por servicio": "${:,.0f}"})),
         hide_index=True, width="stretch")
 
     # ---- Punto de equilibrio
     st.subheader("⚖️ Punto de equilibrio")
-    st.caption("Es lo mínimo que necesitas vender al mes para pagar TODO (servicios, sueldos, renta, impuestos y "
-               "el sueldo de ustedes) sin ganar ni perder. Abajo de esa cifra el negocio pierde ese mes.")
+    st.caption(_fechas_visible("Es lo mínimo que necesitas vender al mes para pagar TODO (servicios, sueldos, renta, impuestos y "
+               "el sueldo de ustedes) sin ganar ni perder. Abajo de esa cifra el negocio pierde ese mes."))
     ult = cerrados[-3:]
     pe = resultados.punto_equilibrio(ult)
     if pe:
-        st.caption(f"Con los últimos {pe['meses']} meses cerrados: margen bruto {pe['margen_bruto']}%, gastos de "
+        st.caption(_fechas_visible(f"Con los últimos {pe['meses']} meses cerrados: margen bruto {pe['margen_bruto']}%, gastos de "
                    f"operación e impuestos {pesos0(pe['fijos_operacion'])} al mes y nómina directiva "
-                   f"{pesos0(pe['directiva'])} al mes.")
+                   f"{pesos0(pe['directiva'])} al mes."))
         e1, e2 = st.columns(2)
         e1.metric("Venta mínima al mes (quedar en $0)", pesos0(pe["equilibrio"]))
         e1.caption("Con IVA, igual que como cobras.")
@@ -2300,7 +2301,7 @@ def vista_indicadores(usuario: str) -> None:
         meta = st.number_input("¿Cuánto quieren repartir de dividendos al año (las dos socias)?", min_value=0.0,
                                value=550000.0, step=50000.0, format="%.0f")
         st.metric("Venta necesaria al mes para esa meta", pesos0(pe["ventas_para"](meta / 12)))
-        st.caption("Lo que tendrías que vender cada mes para pagar todo y además juntar esos dividendos en el año.")
+        st.caption(_fechas_visible("Lo que tendrías que vender cada mes para pagar todo y además juntar esos dividendos en el año."))
         en_curso = next((e for e in r["estados"] if e["preliminar"]), None)
         if en_curso:
             dias = calendar_dias(hoy.year, hoy.month)
@@ -2311,9 +2312,9 @@ def vista_indicadores(usuario: str) -> None:
 
     # ---- Fuente de los clientes y marketing
     st.subheader("📣 De dónde vienen las ventas (2026)")
-    st.caption("Cuánto se vendió a clientes según cómo llegaron (columna Recomendación de FIN2026). "
+    st.caption(_fechas_visible("Cuánto se vendió a clientes según cómo llegaron (columna Recomendación de FIN2026). "
                "\"Venta digital por $1 de marketing\" = lo que vendieron Instagram y Google ÷ lo que pagaste de "
-               "marketing ese mes. Si es menor a $5, el marketing está caro para lo que trae.")
+               "marketing ese mes. Si es menor a $5, el marketing está caro para lo que trae."))
     ff = []
     for m in resultados.MESES[:hoy.month]:
         x = v26.get(m)
@@ -2333,13 +2334,13 @@ def vista_indicadores(usuario: str) -> None:
     if ff:
         fmt = {k: "${:,.0f}" for k in resultados.FUENTES + ["Marketing gastado"]}
         fmt |= {"% sin dato": "{:.0f}%", "Venta digital por $1 de marketing": "${:,.2f}"}
-        st.dataframe(pd.DataFrame(ff).style.format(fmt), hide_index=True, width="stretch")
+        st.dataframe(_fechas_visible(pd.DataFrame(ff).style.format(fmt)), hide_index=True, width="stretch")
         sin = sum(f["Sin dato"] for f in ff) / max(sum(v26[m]["ventas"] for m in v26), 1) * 100
         if sin > 10:
-            st.warning(f"⚠️ {sin:.0f}% de la venta del año no tiene anotado cómo llegó el cliente (columna "
-                       "Recomendación en FIN2026). Sin ese dato no se puede medir el marketing.")
-    st.caption(f"Calculado {d['calculado']}. Servicios y ventas de FIN2025 y FIN2026 (+MES). La fuente en 2025 solo "
-               "existe de septiembre a diciembre.")
+            st.warning(_fechas_visible(f"⚠️ {sin:.0f}% de la venta del año no tiene anotado cómo llegó el cliente (columna "
+                       "Recomendación en FIN2026). Sin ese dato no se puede medir el marketing."))
+    st.caption(_fechas_visible(f"Calculado {d['calculado']}. Servicios y ventas de FIN2025 y FIN2026 (+MES). La fuente en 2025 solo "
+               "existe de septiembre a diciembre."))
 
 
 def calendar_dias(anio: int, mes: int) -> int:
@@ -2391,14 +2392,14 @@ def vista_global(usuario: str) -> None:
         estado = getattr(getattr(e, "resp", None), "status", "")
         detalle = f" {estado}" if estado else ""
         if str(estado) == "429":
-            st.error("Google pidió esperar: se hicieron demasiadas lecturas en un minuto. Espera 1 minuto y toca 🔄.")
+            st.error(_fechas_visible("Google pidió esperar: se hicieron demasiadas lecturas en un minuto. Espera 1 minuto y toca 🔄."))
         else:
-            st.error(f"No se pudo leer FIN2026 ({type(e).__name__}{detalle}). Intenta de nuevo con 🔄.")
+            st.error(_fechas_visible(f"No se pudo leer FIN2026 ({type(e).__name__}{detalle}). Intenta de nuevo con 🔄."))
         return
     sin_leer = sum(d.get("sin_leer", 0) for d in r.get("detalle_corriente", {}).values())
     if sin_leer:
-        st.warning(f"⚠️ Hay {sin_leer} aviso(s) de BanBajío de este mes que no se pudieron leer: el saldo de "
-                   "BanBajío puede no ser exacto. Revisa la pestaña Movimientos (Estado: Formato no reconocido).")
+        st.warning(_fechas_visible(f"⚠️ Hay {sin_leer} aviso(s) de BanBajío de este mes que no se pudieron leer: el saldo de "
+                   "BanBajío puede no ser exacto. Revisa la pestaña Movimientos (Estado: Formato no reconocido)."))
     c1, c2 = st.columns(2)
     c1.metric("💵 Efectivo", pesos0(r["efectivo"]))
     c2.metric("🏦 BanBajío", pesos0(r["banbajio"]))
@@ -2407,13 +2408,13 @@ def vista_global(usuario: str) -> None:
     c2.metric("Rojo", pesos0(r["efectivo_evelyn"]))
     c3.metric("Cobrado sin confirmar (sin color)", pesos0(r["efectivo_sin_confirmar"]))
     si = r.get("saldo_inicial", global2026.SALDO_INICIAL)
-    st.caption(f"Saldo inicial 1-ene-2026: efectivo {pesos(si['efectivo'])} · BanBajío {pesos(si['banbajio'])}. "
+    st.caption(_fechas_visible(f"Saldo inicial 1-ene-2026: efectivo {pesos(si['efectivo'])} · BanBajío {pesos(si['banbajio'])}. "
                f"Calculado {r['calculado']}. Es un cálculo con FIN2026: compáralo con el estado de cuenta y con el "
-               "conteo de caja.")
+               "conteo de caja."))
     with st.expander("✏️ Cambiar saldo inicial 2026"):
-        st.caption("Efectivo: cierre de FIN2025 (Flujo de efectivo a noviembre $786,064.49 + diciembre "
+        st.caption(_fechas_visible("Efectivo: cierre de FIN2025 (Flujo de efectivo a noviembre $786,064.49 + diciembre "
                    "−$13,255.10 − dividendos en efectivo $550,000 = $222,809.39). Si al 1-ene contaste otra "
-                   "cantidad, ajústalo aquí.")
+                   "cantidad, ajústalo aquí."))
         a, b = st.columns(2)
         efe = a.number_input("Efectivo al 1-ene-2026", value=float(si["efectivo"]), step=1000.0, format="%.2f")
         ban = b.number_input("BanBajío al 1-ene-2026", value=float(si["banbajio"]), step=1000.0, format="%.2f")
@@ -2435,18 +2436,18 @@ def vista_global(usuario: str) -> None:
             refrescar()
             st.rerun()
     for n, d in r.get("detalle_corriente", {}).items():
-        st.info(f"**{global2026.MESES[n - 1].capitalize()} (en curso):** su pestaña −{global2026.MESES[n - 1]} "
+        st.info(_fechas_visible(f"**{global2026.MESES[n - 1].capitalize()} (en curso):** su pestaña −{global2026.MESES[n - 1]} "
                 f"todavía está vacía, así que los gastos son estimados: efectivo = Gastos 2026 "
                 f"{pesos(d['caja'])} + nómina en efectivo {pesos(d['nomina_efectivo'])} ({d['semanas']} semanas); "
-                "BanBajío = todos los cargos del banco del mes (incluye nómina por transferencia y retiros).")
+                "BanBajío = todos los cargos del banco del mes (incluye nómina por transferencia y retiros)."))
     cols = ["Ingresos efectivo", "Regreso Kibrit", "Gastos efectivo", "Queda efectivo", "Ingresos BanBajío",
             "Gastos BanBajío", "Queda BanBajío", "Efectivo acumulado", "BanBajío acumulado"]
-    st.dataframe(pd.DataFrame(r["filas"]), hide_index=True, width="stretch",
+    st.dataframe(_fechas_visible(pd.DataFrame(r["filas"])), hide_index=True, width="stretch",
                  column_config={c: st.column_config.NumberColumn(format="$%.0f") for c in cols})
-    st.caption("Regreso Kibrit = transferencias de BanBajío por facturas (Campo \"Facturas\" en −MES) que regresan "
+    st.caption(_fechas_visible("Regreso Kibrit = transferencias de BanBajío por facturas (Campo \"Facturas\" en −MES) que regresan "
                "en efectivo: salen del banco y entran al efectivo. La comisión (columna Bankaool) se resta del efectivo. "
                "En el mes en curso, si ya hiciste una transferencia a Kibrit, el efectivo que regresa se verá hasta que "
-               "llenes −MES.")
+               "llenes −MES."))
 
 
 # =================================================================== almacén (app de Mitzi)
@@ -2492,21 +2493,21 @@ def seccion_almacen_servicio(s) -> None:
     mios, mmios = almacen.de_servicio(movs, s.event_id), almacen.de_servicio(mmovs, s.event_id)
     with st.expander(f"📦 Insumos y máquinas ({len(mios)} movimientos, {len(mmios)} máquinas)"):
         if err or err2:
-            st.warning(err or err2)
+            st.warning(_fechas_visible(err or err2))
         if mios:
             costo = almacen.costo_por_servicio(mios).get(s.event_id, 0)
-            st.dataframe(pd.DataFrame([{"Tipo": m.get("tipo"), "Insumo": m.get("insumo"),
+            st.dataframe(_fechas_visible(pd.DataFrame([{"Tipo": m.get("tipo"), "Insumo": m.get("insumo"),
                                         "Presentación": m.get("presentacion"), "Cantidad": m.get("cantidad"),
-                                        "Costo": m.get("costo_total")} for m in mios]),
+                                        "Costo": m.get("costo_total")} for m in mios])),
                          hide_index=True, width="stretch",
                          column_config={"Costo": st.column_config.NumberColumn(format="$%.2f")})
-            st.caption(f"Costo de insumos del servicio (salidas − devoluciones, sin IVA): {pesos(costo)}")
+            st.caption(_fechas_visible(f"Costo de insumos del servicio (salidas − devoluciones, sin IVA): {pesos(costo)}"))
         else:
-            st.caption("Almacén no ha registrado insumos para este servicio.")
+            st.caption(_fechas_visible("Almacén no ha registrado insumos para este servicio."))
         nombre = {m.get("id"): m.get("nombre") for m in maqs}
         for m in mmios:
-            st.markdown(md(f"🛠️ {nombre.get(m.get('maquina_id'), m.get('maquina_id'))} · {m.get('persona') or ''}"
-                           f" · {'regresó' if m.get('regreso') else '**no ha regresado**'}"))
+            st.markdown(_fechas_visible(md(f"🛠️ {nombre.get(m.get('maquina_id'), m.get('maquina_id'))} · {m.get('persona') or ''}"
+                           f" · {'regresó' if m.get('regreso') else '**no ha regresado**'}")))
 
 
 def resumen_almacen(mes: date, servicios: list) -> None:
@@ -2519,20 +2520,20 @@ def resumen_almacen(mes: date, servicios: list) -> None:
     avisos = almacen.alertas_maquinas(maqs, mmovs, hoy())
     with st.expander(f"📦 Insumos y máquinas (almacén){' · ' + str(len(avisos)) + ' avisos' if avisos else ''}"):
         if err or err2:
-            st.warning(err or err2)
+            st.warning(_fechas_visible(err or err2))
         r = almacen.resumen_insumos(movs, {s.event_id: dotacion.tipo_base(s.tipo_servicio) for s in servicios})
         a, b = st.columns(2)
         a.metric("Insumos usados en servicios", pesos0(r["total"]), f"{len(r['por_servicio'])} servicios",
                  delta_color="off")
         b.metric("Merma y salidas sin servicio", pesos0(r["merma"] + r["sin_servicio"]), delta_color="off")
         if r["por_tipo"]:
-            st.dataframe(pd.DataFrame(r["por_tipo"]), hide_index=True, width="stretch",
+            st.dataframe(_fechas_visible(pd.DataFrame(r["por_tipo"])), hide_index=True, width="stretch",
                          column_config={c: st.column_config.NumberColumn(format="$%.0f")
                                         for c in ("Costo total", "Promedio por servicio")})
-        st.caption("Costo sin IVA de lo que salió de bodega. Es informativo: la compra de esos insumos ya está "
-                   "en Gastos, así que no se resta otra vez del resultado.")
+        st.caption(_fechas_visible("Costo sin IVA de lo que salió de bodega. Es informativo: la compra de esos insumos ya está "
+                   "en Gastos, así que no se resta otra vez del resultado."))
         for x in avisos:
-            st.warning(x)
+            st.warning(_fechas_visible(x))
 
 
 def vista_resumen(usuario: str) -> None:
@@ -2541,7 +2542,7 @@ def vista_resumen(usuario: str) -> None:
     for _ in range(6):
         meses.append(d)
         d = (d - timedelta(days=1)).replace(day=1)
-    mes = st.selectbox("Mes", meses, format_func=lambda m: f"{MESES_LARGO[m.month - 1].title()} {m.year}",
+    mes = st.selectbox("Mes", meses, format_func=_fechas_etiqueta(lambda m: f"{MESES_LARGO[m.month - 1].title()} {m.year}"),
                        label_visibility="collapsed")
     with st.spinner("Sumando venta, gastos y nómina del mes…"):
         servicios = [parsear_evento(ev, "Servicios CleanTox") for ev in eventos_mes(mes.year, mes.month)
@@ -2570,27 +2571,27 @@ def vista_resumen(usuario: str) -> None:
               f"{(resultado / r['venta'] * 100):.0f}% de la venta" if r["venta"] else None,
               delta_color="normal" if resultado >= 0 else "inverse")
     if agendado > r["venta"]:
-        st.caption(f"Con lo que falta por hacer este mes, la venta agendada es {pesos0(agendado)}.")
+        st.caption(_fechas_visible(f"Con lo que falta por hacer este mes, la venta agendada es {pesos0(agendado)}."))
     if mes == hoy().replace(day=1):
         mostrar_anticipos_futuros()
-    st.caption("Es un resumen administrativo, no fiscal: la venta es por servicio hecho (sin IVA); los gastos salen "
-               "de Gastos 2026 (efectivo) y de los cargos de BanBajío (sin nómina); la nómina, de Nomina 2026.")
+    st.caption(_fechas_visible("Es un resumen administrativo, no fiscal: la venta es por servicio hecho (sin IVA); los gastos salen "
+               "de Gastos 2026 (efectivo) y de los cargos de BanBajío (sin nómina); la nómina, de Nomina 2026."))
 
     with st.expander("Gastos por categoría"):
         todas = dict(cats_ef)
         for c, v in banco["cats"].items():
             todas[f"{c} (banco)"] = v
         if todas:
-            st.dataframe(pd.DataFrame(sorted(todas.items(), key=lambda t: -t[1]), columns=["Categoría", "Monto"]),
+            st.dataframe(_fechas_visible(pd.DataFrame(sorted(todas.items(), key=lambda t: -t[1]), columns=["Categoría", "Monto"])),
                          hide_index=True, width="stretch",
                          column_config={"Monto": st.column_config.NumberColumn(format="$%.0f")})
         else:
-            st.caption("Sin gastos registrados en este mes.")
+            st.caption(_fechas_visible("Sin gastos registrados en este mes."))
     with st.expander("Banco del mes"):
         a, b = st.columns(2)
         a.metric("Depósitos", pesos0(banco["entradas"]))
         b.metric("Cargos (sin nómina)", pesos0(banco["salidas"]))
-        st.caption("Los depósitos incluyen IVA; la venta de arriba no.")
+        st.caption(_fechas_visible("Los depósitos incluyen IVA; la venta de arriba no."))
     with st.expander("Nómina del mes"):
         a, b = st.columns(2)
         a.metric("Por transferencia", pesos0(nom["transfer"]))
@@ -2689,7 +2690,7 @@ def formulario_gasto(quien: str, clave: str) -> None:
         sin_fact = st.checkbox("Este proveedor no da factura (Lilach, Mijal…)")
         if st.form_submit_button("Guardar gasto", type="primary", width="stretch"):
             if monto <= 0 or len(concepto.strip()) < 3:
-                st.error("Pon el monto y qué se compró.")
+                st.error(_fechas_visible("Pon el monto y qué se compró."))
             else:
                 guardar_gasto(quien, fecha, concepto.strip(), categoria, monto, metodo,
                               "" if camioneta == "—" else camioneta, foto, sin_factura=sin_fact)
@@ -2742,19 +2743,19 @@ def seccion_por_facturar(usuario: str, gastos: list[dict]) -> None:
     titulo = f"🧾 Tickets por facturar ({len(pend)}) · {pesos0(sum(g.numero(x.get('Monto')) for x in pend))}"
     with st.expander(titulo, expanded=bool(urgentes or vencidos)):
         if urgentes:
-            st.warning(f"Faltan {(fin_de_mes(hoy_) - hoy_).days} días para que cierre el mes: muchos comercios ya no "
-                       "facturan tickets de un mes anterior.")
+            st.warning(_fechas_visible(f"Faltan {(fin_de_mes(hoy_) - hoy_).days} días para que cierre el mes: muchos comercios ya no "
+                       "facturan tickets de un mes anterior."))
         if vencidos:
-            st.error(f"{len(vencidos)} tickets son de meses anteriores: revisa si el comercio todavía los factura.")
-        st.caption("Factúralos en el portal de cada comercio (o pásale las fotos a Claude para que te ayude). "
+            st.error(_fechas_visible(f"{len(vencidos)} tickets son de meses anteriores: revisa si el comercio todavía los factura."))
+        st.caption(_fechas_visible("Factúralos en el portal de cada comercio (o pásale las fotos a Claude para que te ayude). "
                    "Cuando llegue la factura, márcala aquí con su folio fiscal. Si el comercio no factura, "
-                   "márcalo como 'Sin factura'.")
+                   "márcalo como 'Sin factura'."))
         carpeta = google().carpeta(hoy_.strftime("%Y-%m"), google().carpeta("TICKETS GASTOS"))
         st.link_button("📂 Carpeta con los tickets del mes", f"https://drive.google.com/drive/folders/{carpeta}")
         for x in sorted(pend, key=lambda x: str(x.get("Fecha"))):
             with st.container(border=True):
-                st.markdown(md(f"**{pesos0(g.numero(x.get('Monto')))}** · {x.get('Concepto')} · {x.get('Fecha')} "
-                               f"· {x.get('Método')} · {x.get('Registró')}"))
+                st.markdown(_fechas_visible(md(f"**{pesos0(g.numero(x.get('Monto')))}** · {x.get('Concepto')} · {x.get('Fecha')} "
+                               f"· {x.get('Método')} · {x.get('Registró')}")))
                 a, b, c = st.columns([2, 1, 1])
                 if x.get("Ticket"):
                     a.link_button("Ver ticket", x["Ticket"])
@@ -2810,11 +2811,11 @@ def seccion_cambiar_categoria(gastos: list[dict], usuario: str) -> None:
             b = busca.strip().lower()
             vivos = [x for x in vivos if b in f"{x.get('Concepto')} {x.get('Registró')} {x.get('Monto')}".lower()]
         if not vivos:
-            st.caption("No hay gastos con esa búsqueda.")
+            st.caption(_fechas_visible("No hay gastos con esa búsqueda."))
             return
         etiqueta = {x["ID"]: f"{x.get('Fecha')} · {pesos(g.numero(x.get('Monto')))} · {x.get('Concepto')} · "
                              f"{x.get('Categoría') or 'sin categoría'} · {x.get('Estado')}" for x in vivos}
-        gid = st.selectbox("Gasto", list(etiqueta), format_func=lambda i: etiqueta[i], key="cat_gasto")
+        gid = st.selectbox("Gasto", list(etiqueta), format_func=_fechas_etiqueta(lambda i: etiqueta[i]), key="cat_gasto")
         x = next(v for v in vivos if v["ID"] == gid)
         cats = categorias_gasto()
         actual = x.get("Categoría")
@@ -2837,20 +2838,20 @@ def vista_gastos(usuario: str) -> None:
     st.subheader("🧾 Gastos")
     aviso = st.session_state.pop("aviso_gasto", None)
     if aviso:
-        st.success(aviso)
+        st.success(_fechas_visible(aviso))
     gastos = tabla("Gastos")
     pend = [x for x in gastos if x.get("Estado") == g.GASTO_PENDIENTE]
     if pend and rol(usuario) in ("dueña", "administración"):
-        st.markdown(f"**Por aprobar ({len(pend)})**")
+        st.markdown(_fechas_visible(f"**Por aprobar ({len(pend)})**"))
         for x in pend:
             with st.container(border=True):
-                st.markdown(md(f"**{pesos(g.numero(x.get('Monto')))}** · {x.get('Concepto')} · {x.get('Categoría')}  \n"
+                st.markdown(_fechas_visible(md(f"**{pesos(g.numero(x.get('Monto')))}** · {x.get('Concepto')} · {x.get('Categoría')}  \n"
                                f"{x.get('Registró')} · {x.get('Fecha')} · {x.get('Método')}"
-                               + (f" · {x.get('Camioneta')}" if x.get("Camioneta") else "")))
+                               + (f" · {x.get('Camioneta')}" if x.get("Camioneta") else ""))))
                 if x.get("Ticket"):
                     st.link_button("Ver ticket", x["Ticket"])
                 else:
-                    st.caption("⚠️ Sin foto de ticket")
+                    st.caption(_fechas_visible("⚠️ Sin foto de ticket"))
                 if puede_aprobar_gasto(usuario, x):
                     a, b = st.columns(2)
                     cambio = None
@@ -2867,17 +2868,17 @@ def vista_gastos(usuario: str) -> None:
                             "Fecha aprobación": datetime.now(TZ).strftime("%Y-%m-%d %H:%M")})
                         refrescar(); st.rerun()
                 elif g.numero(x.get("Monto")) > LIMITE_GASTO:
-                    st.caption(f"Más de {pesos(LIMITE_GASTO)}: lo aprueba Linda o Rosy.")
+                    st.caption(_fechas_visible(f"Más de {pesos(LIMITE_GASTO)}: lo aprueba Linda o Rosy."))
                 else:
-                    st.caption("Lo registraste tú: lo aprueba otra persona.")
+                    st.caption(_fechas_visible("Lo registraste tú: lo aprueba otra persona."))
 
     sin_tk = [x for x in gastos if x.get("Estado") == g.GASTO_SIN_TICKET]
     if sin_tk:
-        st.markdown(f"**Faltan tickets ({len(sin_tk)})**")
+        st.markdown(_fechas_visible(f"**Faltan tickets ({len(sin_tk)})**"))
         for x in sin_tk:
             with st.container(border=True):
-                st.markdown(md(f"**{pesos(g.numero(x.get('Monto')))}** · {x.get('Concepto')} · {x.get('Registró')} "
-                               f"· {x.get('Fecha')}"))
+                st.markdown(_fechas_visible(md(f"**{pesos(g.numero(x.get('Monto')))}** · {x.get('Concepto')} · {x.get('Registró')} "
+                               f"· {x.get('Fecha')}")))
                 agregar_ticket_despues(x, "of")
 
     if rol(usuario) in ("dueña", "administración"):
@@ -2891,18 +2892,18 @@ def vista_gastos(usuario: str) -> None:
     mes = hoy().strftime("%Y-%m")
     del_mes = [x for x in gastos if str(x.get("Fecha", "")).startswith(mes) and x.get("Estado") != g.GASTO_RECHAZADO]
     if del_mes:
-        st.markdown(f"**Este mes:** {pesos(sum(g.numero(x.get('Monto')) for x in del_mes))}")
+        st.markdown(_fechas_visible(f"**Este mes:** {pesos(sum(g.numero(x.get('Monto')) for x in del_mes))}"))
         por_cat: dict[str, float] = {}
         for x in del_mes:
             por_cat[x.get("Categoría") or "Sin categoría"] = por_cat.get(x.get("Categoría") or "Sin categoría", 0) + g.numero(x.get("Monto"))
-        st.dataframe(pd.DataFrame(sorted(por_cat.items(), key=lambda t: -t[1]), columns=["Categoría", "Monto"]),
+        st.dataframe(_fechas_visible(pd.DataFrame(sorted(por_cat.items(), key=lambda t: -t[1]), columns=["Categoría", "Monto"])),
                      hide_index=True, width="stretch",
                      column_config={"Monto": st.column_config.NumberColumn(format="$%.2f")})
 
     if rol(usuario) in ("dueña", "administración"):
         with st.expander("🔗 Links para que choferes y personal registren sus gastos"):
-            st.caption("Cada persona tiene su propio link (no vence). Si alguien se va, márcalo como inactivo "
-                       "en la pestaña Personal y su link deja de funcionar.")
+            st.caption(_fechas_visible("Cada persona tiene su propio link (no vence). Si alguien se va, márcalo como inactivo "
+                       "en la pestaña Personal y su link deja de funcionar."))
             tels = telefonos_personal()
             for nombre in personal():
                 link = enlaces.crear_link_gastos(APP_URL, LINK_SECRET, nombre)
@@ -2920,22 +2921,22 @@ def vista_gastos_personal(qp) -> None:
     st.image("logo.png", width=170)
     persona = enlaces.persona_de_codigo(LINK_SECRET, qp.get("g", ""), personal())
     if not persona:
-        st.error("Este link no es válido. Pide uno nuevo a la oficina.")
+        st.error(_fechas_visible("Este link no es válido. Pide uno nuevo a la oficina."))
         st.stop()
     st.title("Mis gastos")
-    st.caption(md(persona))
+    st.caption(_fechas_visible(md(persona)))
     aviso = st.session_state.pop("aviso_gasto", None)
     if aviso:
-        st.success(aviso)
+        st.success(_fechas_visible(aviso))
     formulario_gasto(persona, "personal")
     mios = [x for x in tabla("Gastos") if x.get("Registró") == persona][-10:]
     if mios:
-        st.markdown("**Últimos que registraste**")
+        st.markdown(_fechas_visible("**Últimos que registraste**"))
         icono = {g.GASTO_APROBADO: "✅", g.GASTO_RECHAZADO: "✖", g.GASTO_SIN_TICKET: "📎"}
         for x in reversed(mios):
-            st.markdown(md(f"{icono.get(x.get('Estado'), '⏳')} {x.get('Fecha')} · {pesos(g.numero(x.get('Monto')))}"
+            st.markdown(_fechas_visible(md(f"{icono.get(x.get('Estado'), '⏳')} {x.get('Fecha')} · {pesos(g.numero(x.get('Monto')))}"
                            f" · {x.get('Concepto')}" + (" · **falta ticket**" if x.get("Estado") == g.GASTO_SIN_TICKET
-                                                        else "")))
+                                                        else ""))))
             if x.get("Estado") == g.GASTO_SIN_TICKET:
                 agregar_ticket_despues(x, "per")
 

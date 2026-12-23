@@ -1,5 +1,6 @@
 """Movimientos de PRUEBA en un esquema separado, sin acceso a los datos operativos."""
 from __future__ import annotations
+from formato_fechas import visible as _fechas_visible, etiqueta as _fechas_etiqueta
 
 import json
 import uuid
@@ -77,19 +78,19 @@ def ejecutar(accion, valores):
 
 def error_seguro(e):
     if isinstance(e,(PermissionError,ValueError)):
-        st.error(str(e));return
+        st.error(_fechas_visible(str(e)));return
     primary=getattr(getattr(e,'diag',None),'message_primary','') or ''
     if primary.startswith('CT: '):
-        st.error(primary[4:]);return
+        st.error(_fechas_visible(primary[4:]));return
     codigo=getattr(e,'sqlstate','')
     if codigo in ('42P01','3F000','42883'):
-        st.error('Falta ejecutar 02-almacen-pruebas.sql en Supabase.')
+        st.error(_fechas_visible('Falta ejecutar 02-almacen-pruebas.sql en Supabase.'))
     elif codigo=='28P01':
-        st.error('Revisa la contraseña de [almacen_db] en Secrets.')
+        st.error(_fechas_visible('Revisa la contraseña de [almacen_db] en Secrets.'))
     elif codigo in ('40001','40P01'):
-        st.error('Otro registro se guardó al mismo tiempo. Actualiza y vuelve a intentar.')
+        st.error(_fechas_visible('Otro registro se guardó al mismo tiempo. Actualiza y vuelve a intentar.'))
     else:
-        st.error('No se pudo completar la operación. Revisa la conexión y vuelve a intentar.')
+        st.error(_fechas_visible('No se pudo completar la operación. Revisa la conexión y vuelve a intentar.'))
 
 
 def saldo(datos,pid):
@@ -107,9 +108,9 @@ def nuevo(datos):
     actor=revision.identidad()
     guardado=st.session_state.get('_prueba_movimiento_guardado')
     if guardado and guardado['actor']==actor:
-        st.success('Este movimiento de prueba ya quedó guardado.')
-        st.write(guardado['resumen'])
-        st.caption('Para registrar otro movimiento, inicia una captura nueva con el botón de abajo.')
+        st.success(_fechas_visible('Este movimiento de prueba ya quedó guardado.'))
+        st.write(_fechas_visible(guardado['resumen']))
+        st.caption(_fechas_visible('Para registrar otro movimiento, inicia una captura nueva con el botón de abajo.'))
         if st.button('Capturar otro movimiento',type='primary'):
             st.session_state.pop('_prueba_movimiento_guardado',None)
             st.session_state.pop('_almacen_prueba_solicitud_registrar',None)
@@ -118,39 +119,39 @@ def nuevo(datos):
     ocultos={s['record_id'] for s in datos['catalog_status'] if s['entity']=='product' and s['inactive']}
     productos=sorted([p for p in datos['products'] if p['id'] not in ocultos and p['counted']==1],key=lambda p:revision.orden_nombre(p['name']))
     if not productos:
-        st.info('No hay insumos activos con conteo inicial.');return
+        st.info(_fechas_visible('No hay insumos activos con conteo inicial.'));return
     catalogo={p['id']:p for p in datos['products']}
-    pid=st.selectbox('Insumo de prueba',[p['id'] for p in productos],format_func=lambda x:catalogo[x]['name']+' · '+catalogo[x]['code'],key='prueba_producto')
+    pid=st.selectbox('Insumo de prueba',[p['id'] for p in productos],format_func=_fechas_etiqueta(lambda x:catalogo[x]['name']+' · '+catalogo[x]['code']),key='prueba_producto')
     p=catalogo[pid]
     tipo=st.selectbox('Movimiento',['Entrada','Salida','Devolución'],key='prueba_tipo')
     botella=p['presentation']=='Botella'
     u,factor=unidad(p)
     actual=saldo(datos,pid)
     if botella:
-        st.write(f"Existencia de prueba: **{actual/p['pack']:g} botellas de {p['pack']:g} {p['unit']}**.")
+        st.write(_fechas_visible(f"Existencia de prueba: **{actual/p['pack']:g} botellas de {p['pack']:g} {p['unit']}**."))
         n=st.number_input('Número de botellas',min_value=1,step=1,value=1,key='prueba_cantidad_botellas')
         q=n*p['pack']
     else:
-        st.write(f'Existencia de prueba: **{actual/factor:g} {u}**.')
+        st.write(_fechas_visible(f'Existencia de prueba: **{actual/factor:g} {u}**.'))
         n=st.number_input(f'Cantidad ({u})',min_value=0.001,step=0.1,value=1.0,key='prueba_cantidad_base')
         q=n*factor
-    fecha=st.date_input('Fecha',value=datetime.now(ZoneInfo('America/Mexico_City')).date(),key='prueba_fecha')
+    fecha=st.date_input('Fecha',value=datetime.now(ZoneInfo('America/Mexico_City')).date(),key='prueba_fecha', format="DD/MM/YYYY")
     nota=st.text_input('Motivo o referencia',value='Prueba de movimiento',max_chars=500,key='prueba_nota')
     costo=0.0
     bloqueado=False
     if botella and tipo=='Entrada':
         g=catalogo.get(p['bulk_product_id'])
         if not g or g['presentation']!='Granel' or g['unit']!=p['unit'] or g['id'] in ocultos:
-            st.warning('La botella necesita un granel activo y compatible.');bloqueado=True
+            st.warning(_fechas_visible('La botella necesita un granel activo y compatible.'));bloqueado=True
         else:
             granel=saldo(datos,g['id']);gu,gf=unidad(g)
-            st.info(f"Se descontarán {q/gf:g} {gu} de {g['name']} y se sumarán {n} botellas. Granel después: {(granel-q)/gf:g} {gu}.")
+            st.info(_fechas_visible(f"Se descontarán {q/gf:g} {gu} de {g['name']} y se sumarán {n} botellas. Granel después: {(granel-q)/gf:g} {gu}."))
             bloqueado=granel+0.00001<q
-            if bloqueado:st.warning('No hay suficiente granel en el saldo de prueba.')
+            if bloqueado:st.warning(_fechas_visible('No hay suficiente granel en el saldo de prueba.'))
     elif botella and tipo=='Devolución':
-        st.info(f'Se sumarán {n} botellas. El granel no cambia.')
+        st.info(_fechas_visible(f'Se sumarán {n} botellas. El granel no cambia.'))
     elif tipo=='Salida':
-        st.caption(f'Existencia después: {(actual-q)/p["pack"]:g} botellas.' if botella else f'Existencia después: {(actual-q)/factor:g} {u}.')
+        st.caption(_fechas_visible(f'Existencia después: {(actual-q)/p["pack"]:g} botellas.' if botella else f'Existencia después: {(actual-q)/factor:g} {u}.'))
         bloqueado=actual+0.00001<q
     if tipo=='Entrada' and not botella:
         precio=st.number_input(f'Costo por {u} (MXN)',min_value=0.0,value=float(p['cost']*factor),step=1.0,key='prueba_costo')
@@ -171,12 +172,12 @@ def nuevo(datos):
 def editar(datos):
     productos={p['id']:p for p in datos['products']}
     filas=sorted(datos['movements'],key=lambda m:(m['date'],m['created'],m['id']),reverse=True)
-    if not filas:st.info('Sin movimientos.');return
+    if not filas:st.info(_fechas_visible('Sin movimientos.'));return
     por_id={m['id']:m for m in filas}
     def etiqueta(mid):
         m=por_id[mid];p=productos[m['product_id']]
         return f"{m['date']} · {p['name']} · {m['type']} · {m['quantity']:g} {p['unit']} · {mid[:8]}"
-    mid=st.selectbox('Movimiento que deseas corregir',[m['id'] for m in filas],format_func=etiqueta,key='prueba_editar_id')
+    mid=st.selectbox('Movimiento que deseas corregir',[m['id'] for m in filas],format_func=_fechas_etiqueta(etiqueta),key='prueba_editar_id')
     if st.button('Abrir / actualizar edición'):
         try:
             st.session_state['_prueba_edicion']={'id':mid,'foto':foto_movimiento(mid)}
@@ -185,14 +186,14 @@ def editar(datos):
     ed=st.session_state.get('_prueba_edicion')
     if not ed or ed['id']!=mid:return
     foto=ed['foto'];ms=foto['movements'];m=next(r for r in ms if r['id']==mid)
-    if any(p['inactive'] for p in foto['products']):st.warning('No se corrigen insumos ocultos.');return
-    if any(r['id'].startswith('recepcion-') for r in ms):st.warning('Esta entrada pertenece a una orden de compra.');return
+    if any(p['inactive'] for p in foto['products']):st.warning(_fechas_visible('No se corrigen insumos ocultos.'));return
+    if any(r['id'].startswith('recepcion-') for r in ms):st.warning(_fechas_visible('Esta entrada pertenece a una orden de compra.'));return
     refill=bool(m['transfer_id'])
     if refill:
         incoming=next((r for r in ms if r['type']=='Entrada'),None)
         outgoing=next((r for r in ms if r['type']=='Salida'),None)
         if len(ms)!=2 or not incoming or not outgoing:
-            st.warning('Este rellenado requiere revisión.');return
+            st.warning(_fechas_visible('Este rellenado requiere revisión.'));return
         m=incoming
     p=productos[m['product_id']];botella=p['presentation']=='Botella';u,factor=unidad(p)
     if refill:tipos=['Rellenado']
@@ -202,15 +203,15 @@ def editar(datos):
     tipo=st.selectbox('Tipo corregido',tipos,index=0 if refill else tipos.index(m['type']),disabled=len(tipos)==1,key='prueba_edit_tipo'+suf)
     cantidad=float(m['quantity']/p['pack'] if botella else m['quantity']/factor)
     n=st.number_input('Botellas corregidas' if botella else f'Cantidad corregida ({u})',min_value=0.001,value=cantidad,step=1.0 if botella else 0.1,key='prueba_edit_qty'+suf)
-    fecha=st.date_input('Fecha corregida',value=date.fromisoformat(m['date']),key='prueba_edit_dia'+suf)
+    fecha=st.date_input('Fecha corregida',value=date.fromisoformat(m['date']),key='prueba_edit_dia'+suf, format="DD/MM/YYYY")
     nota=st.text_input('Referencia corregida',value='Corrección de prueba',max_chars=500,key='prueba_edit_nota'+suf)
     motivo=st.text_area('Motivo de la corrección',max_chars=500,key='prueba_edit_motivo'+suf)
     if refill:
-        st.info('Se corregirán juntos el descuento del granel y la entrada de botellas.')
+        st.info(_fechas_visible('Se corregirán juntos el descuento del granel y la entrada de botellas.'))
     elif botella and tipo=='Entrada' and m['type']!='Entrada':
-        st.warning('Una entrada nueva de botellas requiere descontar granel. Usa Nuevo movimiento; aquí no se convertirá a una entrada sin pareja.')
+        st.warning(_fechas_visible('Una entrada nueva de botellas requiere descontar granel. Usa Nuevo movimiento; aquí no se convertirá a una entrada sin pareja.'))
     elif m['type']=='Salida' and tipo=='Devolución':
-        st.info('La corrección quitará el descuento anterior y sumará la devolución, sin duplicar el registro.')
+        st.info(_fechas_visible('La corrección quitará el descuento anterior y sumará la devolución, sin duplicar el registro.'))
     if st.button('Guardar corrección DE PRUEBA',disabled=not motivo.strip()):
         try:
             ejecutar('corregir',{'registro':mid,'esperado':foto,'tipo':tipo,'fecha':fecha.isoformat(),
@@ -233,14 +234,14 @@ def editar(datos):
 
 def mostrar():
     try:revision.identidad()
-    except PermissionError as e:st.error(str(e));return
+    except PermissionError as e:st.error(_fechas_visible(str(e)));return
     modo=st.radio('Almacén',['Revisión del respaldo','Pruebas de movimientos'],horizontal=True,key='almacen_modo')
     if modo=='Revisión del respaldo':
         revision.mostrar();return
     st.title('Almacén · pruebas de movimientos')
-    st.warning('ENTORNO DE PRUEBAS. Los movimientos de aquí no son reales. Continúa la operación diaria en la app original hasta terminar el traslado.')
+    st.warning(_fechas_visible('ENTORNO DE PRUEBAS. Los movimientos de aquí no son reales. Continúa la operación diaria en la app original hasta terminar el traslado.'))
     if st.session_state.get('_prueba_flash'):
-        st.success(st.session_state.pop('_prueba_flash'))
+        st.success(_fechas_visible(st.session_state.pop('_prueba_flash')))
     try:
         with st.spinner('Leyendo datos de prueba…'):datos=datos_pruebas()
     except Exception as e:error_seguro(e);return

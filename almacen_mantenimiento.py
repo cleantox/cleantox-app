@@ -1,4 +1,5 @@
 """Revisiones, servicios y mantenimiento de equipos en pruebas."""
+from formato_fechas import visible as _fechas_visible, etiqueta as _fechas_etiqueta
 from datetime import date,datetime
 from zoneinfo import ZoneInfo
 import json
@@ -32,7 +33,7 @@ def guardar(v):
 
 
 def error(e):
-    if getattr(e,'sqlstate','') in ('42P01','3F000','42883'):st.error('Falta ejecutar 08-mantenimiento-pruebas.sql en Supabase.')
+    if getattr(e,'sqlstate','') in ('42P01','3F000','42883'):st.error(_fechas_visible('Falta ejecutar 08-mantenimiento-pruebas.sql en Supabase.'))
     else:pruebas.error_seguro(e)
 
 
@@ -59,18 +60,18 @@ def resumen(datos,kind):
                          'Resultado':ver['result'] if ver else a['verification_status'],'Vigencia':ver['expires'] if ver else ''})
         filas.append(fila)
     revision.tabla(filas)
-    st.caption('El estado proviene del registro más reciente por fecha. Servicios y registros marcados con mantenimiento determinan la última y próxima fecha de mantenimiento. Las fechas iniciales de la ficha se usan cuando no hay historial.')
-    if not filas:st.info('No hay equipos activos en este catálogo.')
+    st.caption(_fechas_visible('El estado proviene del registro más reciente por fecha. Servicios y registros marcados con mantenimiento determinan la última y próxima fecha de mantenimiento. Las fechas iniciales de la ficha se usan cuando no hay historial.'))
+    if not filas:st.info(_fechas_visible('No hay equipos activos en este catálogo.'))
 
 
 def campos_formulario(a,r,suf):
     r=r or {'service_type':'Revisión','date':hoy().isoformat(),'state':'Funciona','due':'','work':'','responsible':'','cost':0,'kilometers':None,'result':'','expires':'','maintenance':0,'note':''}
     tipos=['Revisión','Servicio','Mantenimiento']+(['Verificación'] if a['kind']=='Camioneta' else [])
     tipo=st.selectbox('Tipo de registro',tipos,index=tipos.index(r['service_type']) if r['service_type'] in tipos else 0,key='mant_tipo'+suf)
-    fecha=st.date_input('Fecha del servicio / revisión',value=date.fromisoformat(r['date']),key='mant_fecha'+suf)
+    fecha=st.date_input('Fecha del servicio / revisión',value=date.fromisoformat(r['date']),key='mant_fecha'+suf, format="DD/MM/YYYY")
     estado=st.selectbox('Estado del equipo',['Funciona','No funciona'],index=0 if r['state']=='Funciona' else 1,key='mant_estado'+suf)
     usar_due=st.checkbox('Capturar próxima fecha',value=bool(r['due']),key='mant_usar_due'+suf)
-    due=st.date_input('Próxima verificación' if tipo=='Verificación' else 'Próximo mantenimiento',value=date.fromisoformat(r['due']) if r['due'] else fecha,key='mant_due'+suf) if usar_due else None
+    due=st.date_input('Próxima verificación' if tipo=='Verificación' else 'Próximo mantenimiento',value=date.fromisoformat(r['due']) if r['due'] else fecha,key='mant_due'+suf, format="DD/MM/YYYY") if usar_due else None
     work=st.text_area('Trabajo realizado',value=r['work'],max_chars=1000,key='mant_work'+suf)
     responsible=st.text_input('Responsable o taller',value=r['responsible'],max_chars=100,key='mant_resp'+suf)
     costo=st.number_input('Costo (MXN)',min_value=0.0,value=float(r['cost']),step=1.0,key='mant_cost'+suf)
@@ -81,14 +82,14 @@ def campos_formulario(a,r,suf):
         if tipo=='Verificación':
             result=st.text_input('Resultado de verificación',value=r['result'],max_chars=200,key='mant_result'+suf)
             usar_exp=st.checkbox('Capturar vigencia de verificación',value=bool(r['expires']),key='mant_usar_exp'+suf)
-            if usar_exp:expires=st.date_input('Vigencia de verificación',value=date.fromisoformat(r['expires']) if r['expires'] else fecha,key='mant_exp'+suf)
+            if usar_exp:expires=st.date_input('Vigencia de verificación',value=date.fromisoformat(r['expires']) if r['expires'] else fecha,key='mant_exp'+suf, format="DD/MM/YYYY")
     if tipo=='Mantenimiento':
-        maintenance=True;st.caption('Este registro queda marcado como mantenimiento realizado.')
+        maintenance=True;st.caption(_fechas_visible('Este registro queda marcado como mantenimiento realizado.'))
     else:maintenance=st.checkbox('Se realizó mantenimiento',value=r['maintenance']==1,key='mant_maint'+suf)
     note=st.text_area('Observaciones',value=r['note'],max_chars=500,key='mant_note'+suf)
     invalid=(due is not None and due<fecha) or (expires is not None and expires<fecha) or fecha>hoy()
-    if fecha>hoy():st.warning('Registra el trabajo en la fecha en que se realizó. La próxima fecha puede ser futura.')
-    elif invalid:st.warning('Próxima fecha y vigencia no pueden ser anteriores al servicio.')
+    if fecha>hoy():st.warning(_fechas_visible('Registra el trabajo en la fecha en que se realizó. La próxima fecha puede ser futura.'))
+    elif invalid:st.warning(_fechas_visible('Próxima fecha y vigencia no pueden ser anteriores al servicio.'))
     campos={'service_type':tipo,'date':fecha.isoformat(),'state':estado,'due':due.isoformat() if due else '',
       'work':work,'responsible':responsible,'cost':float(costo),'kilometers':float(km) if km is not None else None,
       'result':result,'expires':expires.isoformat() if expires else '', 'maintenance':1 if maintenance or tipo=='Mantenimiento' else 0,'note':note}
@@ -98,16 +99,16 @@ def campos_formulario(a,r,suf):
 def capturar(datos,kind):
     actor=revision.identidad();recibo=st.session_state.get('_mant_guardado')
     if recibo and recibo['actor']==actor and recibo['kind']==kind:
-        st.success('Este registro de prueba ya quedó guardado.');st.write(recibo['resumen'])
+        st.success(_fechas_visible('Este registro de prueba ya quedó guardado.'));st.write(_fechas_visible(recibo['resumen']))
         if st.button('Capturar otro registro',type='primary'):
             for k in ('_mant_guardado','_mant_edicion','_mant_solicitud'):st.session_state.pop(k,None)
             st.rerun()
         return
     ocultos={s['record_id'] for s in datos['catalog_status'] if s['entity']=='asset' and s['inactive']}
     activos=sorted([a for a in datos['assets'] if a['kind']==kind and a['id'] not in ocultos],key=lambda a:revision.orden_nombre(a['name']))
-    if not activos:st.info('Agrega o reactiva un equipo antes de registrar.');return
+    if not activos:st.info(_fechas_visible('Agrega o reactiva un equipo antes de registrar.'));return
     porid={a['id']:a for a in activos}
-    aid=st.selectbox('Equipo de prueba',list(porid),format_func=lambda x:porid[x]['name']+' · '+porid[x]['code'],key='mant_equipo'+kind)
+    aid=st.selectbox('Equipo de prueba',list(porid),format_func=_fechas_etiqueta(lambda x:porid[x]['name']+' · '+porid[x]['code']),key='mant_equipo'+kind)
     if st.button('Abrir nuevo registro'):
         try:
             st.session_state['_mant_edicion']={'actor':actor,'equipo':aid,'registro':'','foto':foto(aid),'version':str(uuid.uuid4())}
@@ -160,30 +161,30 @@ def filas_cambio(antes,despues):
 
 def mostrar_eventos(cambios,registro):
     if not cambios:
-        st.caption('Este registro no tiene correcciones guardadas.');return
+        st.caption(_fechas_visible('Este registro no tiene correcciones guardadas.'));return
     elegida=st.selectbox('Evento del historial',list(range(len(cambios))),
-        format_func=lambda i:f"{cambios[i]['Acción']} · {cambios[i]['Fecha']} · {cambios[i]['Motivo']}",
+        format_func=_fechas_etiqueta(lambda i:f"{cambios[i]['Acción']} · {cambios[i]['Fecha']} · {cambios[i]['Motivo']}"),
         key='mant_evento_'+registro)
     ev=cambios[elegida]
-    st.text('Usuario: '+str(ev['Usuario']))
-    st.text('Motivo: '+str(ev['Motivo']))
-    st.text('Fecha del cambio: '+str(ev['Fecha']))
+    st.text(_fechas_visible('Usuario: '+str(ev['Usuario'])))
+    st.text(_fechas_visible('Motivo: '+str(ev['Motivo'])))
+    st.text(_fechas_visible('Fecha del cambio: '+str(ev['Fecha'])))
     # Tabla estática: envuelve textos completos y no requiere abrir celdas.
     filas=filas_cambio(ev['antes'],ev['despues'])
-    if filas:st.table(filas)
-    else:st.caption('No hay diferencias en los campos visibles de este evento.')
+    if filas:st.table(_fechas_visible(filas))
+    else:st.caption(_fechas_visible('No hay diferencias en los campos visibles de este evento.'))
 
 
 def historial(datos,kind):
     actor=revision.identidad();catalogo={a['id']:a for a in datos['assets'] if a['kind']==kind}
     opciones=sorted(catalogo,key=lambda i:revision.orden_nombre(catalogo[i]['name']))
-    aid=st.selectbox('Equipo del historial',['']+opciones,format_func=lambda x:catalogo[x]['name']+' · '+catalogo[x]['code'] if x else 'Todos (incluye ocultos)',key='mant_hist_equipo'+kind)
+    aid=st.selectbox('Equipo del historial',['']+opciones,format_func=_fechas_etiqueta(lambda x:catalogo[x]['name']+' · '+catalogo[x]['code'] if x else 'Todos (incluye ocultos)'),key='mant_hist_equipo'+kind)
     filtrar=st.checkbox('Filtrar por fechas',key='mant_filtrar'+kind)
     desde=hasta=None
     if filtrar:
-        desde=st.date_input('Desde',value=hoy().replace(day=1),key='mant_desde'+kind)
-        hasta=st.date_input('Hasta',value=hoy(),key='mant_hasta'+kind)
-        if desde>hasta:st.warning('Desde no puede ser posterior a Hasta.');return
+        desde=st.date_input('Desde',value=hoy().replace(day=1),key='mant_desde'+kind, format="DD/MM/YYYY")
+        hasta=st.date_input('Hasta',value=hoy(),key='mant_hasta'+kind, format="DD/MM/YYYY")
+        if desde>hasta:st.warning(_fechas_visible('Desde no puede ser posterior a Hasta.'));return
     rows=sorted([c for c in datos['asset_checks'] if c['asset_id'] in catalogo and (not aid or c['asset_id']==aid) and (desde is None or c['date']>=desde.isoformat()) and (hasta is None or c['date']<=hasta.isoformat())],key=lambda c:(c['date'],c['created'],c['id']),reverse=True)
     filas=[]
     for c in rows:
@@ -193,9 +194,9 @@ def historial(datos,kind):
           'Resultado verificación':c['result'],'Vigencia':c['expires'],'Próxima fecha':c['due'],'Observaciones':c['note'],'Revisión':c['revision']})
     revision.tabla(filas)
     st.download_button('Descargar historial de prueba (CSV)',data=csv_seguro(filas),file_name='cleantox-mantenimiento-PRUEBA-'+kind+'.csv',mime='text/csv')
-    if not rows:st.info('Sin registros para estos filtros.');return
+    if not rows:st.info(_fechas_visible('Sin registros para estos filtros.'));return
     porid={c['id']:c for c in rows}
-    cid=st.selectbox('Registro para consultar o corregir',list(porid),format_func=lambda x:porid[x]['date']+' · '+catalogo[porid[x]['asset_id']]['code']+' · '+porid[x]['service_type']+' · '+x[:16],key='mant_hist_id'+kind)
+    cid=st.selectbox('Registro para consultar o corregir',list(porid),format_func=_fechas_etiqueta(lambda x:porid[x]['date']+' · '+catalogo[porid[x]['asset_id']]['code']+' · '+porid[x]['service_type']+' · '+x[:16]),key='mant_hist_id'+kind)
     if st.button('Abrir registro e historial'):
         try:
             aid_reg=porid[cid]['asset_id']
@@ -222,7 +223,7 @@ def historial(datos,kind):
             mostrar_eventos(cambios,cid)
         except Exception as e:error(e)
     if snap['status'] and snap['status']['inactive']:
-        st.info('Este equipo está oculto. Su historial se conserva; reactívalo para corregir.');return
+        st.info(_fechas_visible('Este equipo está oculto. Su historial se conserva; reactívalo para corregir.'));return
     st.subheader('Corregir registro de prueba')
     campos,bloqueado=campos_formulario(a,r,ed['version'])
     motivo=st.text_area('Motivo de la corrección',max_chars=500,key='mant_razon'+ed['version'])
@@ -238,7 +239,7 @@ def mostrar(datos):
     revision.identidad();st.subheader('Mantenimiento y revisiones de prueba')
     grupo=st.radio('Equipos',['Máquinas','Vehículos'],horizontal=True,key='mant_grupo');kind='Máquina' if grupo=='Máquinas' else 'Camioneta'
     modo=st.radio('Mantenimiento',['Resumen de equipos','Nuevo registro','Historial / corregir'],horizontal=True,key='mant_modo')
-    st.caption('Servicios y revisiones realizados. Los recorridos y bitácoras diarias se registran por separado.')
+    st.caption(_fechas_visible('Servicios y revisiones realizados. Los recorridos y bitácoras diarias se registran por separado.'))
     if modo=='Resumen de equipos':resumen(datos,kind)
     elif modo=='Nuevo registro':capturar(datos,kind)
     else:historial(datos,kind)
