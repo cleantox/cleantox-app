@@ -4,7 +4,9 @@ Cuentas de cada servicio con la regla de CleanTox:
 - Todo se lleva en PRECIO SIN IVA (base).
 - Pago por transferencia / terminal: abona monto ÷ 1.16 (el cliente pagó IVA encima).
 - Pago en efectivo: abona el monto completo (precio especial en efectivo).
-- En TODOS los casos, para el contador: IVA a declarar = monto − monto ÷ 1.16.
+- En TODOS los casos, para el contador: IVA a declarar = monto − monto ÷ 1.16 (criterio legal:
+  todo cobro causa IVA, también el efectivo). La hoja Pagos trae aparte "IVA que se declara
+  (práctica actual)", que solo cuenta banco y terminal (decisión de Linda, 22-dic-2026).
 """
 
 from __future__ import annotations

@@ -20,8 +20,6 @@ import pandas as pd
 import streamlit as st
 
 import almacen
-import almacen_revision
-import almacen_pruebas
 import calculos
 import cobranza
 import conciliacion
@@ -886,7 +884,7 @@ def usuario_oficina() -> str:
             st.login()
         st.stop()
     correo = (st.user.get("email") or "").lower()
-    if correo not in ADMINS and not ROL_EXPLICITO(correo) and not almacen_revision.permiso(correo):
+    if correo not in ADMINS and not ROL_EXPLICITO(correo):
         st.error(f"La cuenta {correo} no tiene acceso.")
         if st.button("Cerrar sesión"):
             st.logout()
@@ -914,7 +912,7 @@ def rol(usuario: str) -> str:
     """dueña / administración / operaciones. Quien está en ADMINS sin rol se trata como administración."""
     if MODO_LOCAL:
         return st.session_state.get("rol_prueba", "dueña")
-    return ROL_EXPLICITO(usuario) or ("administración" if usuario in ADMINS else "almacen")
+    return ROL_EXPLICITO(usuario) or "administración"
 
 
 def es_duena(usuario: str) -> bool:
@@ -992,18 +990,15 @@ def vista_oficina() -> None:
     usuario = usuario_oficina()
     qp = st.query_params
     mi_rol = rol(usuario)
-    pantallas = dict(PANTALLAS.get(mi_rol, {}))
-    acceso_almacen = almacen_revision.permiso(usuario) if not MODO_LOCAL else ""
-    if acceso_almacen:
-        pantallas["📦 Almacén"] = "almacen"
+    pantallas = PANTALLAS[mi_rol]
 
     nuevas = 0
-    if mi_rol not in ("operaciones", "almacen") and qp.get("vista") != "almacen":
+    if mi_rol != "operaciones":
         nuevas = contar_novedades(usuario)
         pantallas = {**pantallas, "🔔 Novedades": "novedades"}
     vista = qp.get("vista")
     if vista not in pantallas.values():          # pantalla que su rol no ve -> agenda
-        vista = "almacen" if mi_rol == "almacen" else None
+        vista = None
 
     # En el celular el menú lateral se abre con "☰ Menú" (arriba a la izquierda); hay que dejarle espacio
     st.markdown("<style>@media (max-width:768px){.block-container,[data-testid='stMainBlockContainer']"
@@ -1030,6 +1025,7 @@ def vista_oficina() -> None:
         if st.button("🔄 Recargar datos", width="stretch"):
             st.cache_data.clear()
             st.rerun()
+        st.link_button("📦 Almacén", ALMACEN_APP_URL, width="stretch")
         if es_duena(usuario):
             st.link_button("Abrir hoja CleanTox Central", f"https://docs.google.com/spreadsheets/d/{SHEET_ID}",
                            width="stretch")
@@ -1046,6 +1042,15 @@ def vista_oficina() -> None:
                                f"cancelados: {r['cancelar']}")
                 except almacen.ErrorAlmacen as e:
                     st.error(str(e))
+            if st.button("🔌 Probar conexión con almacén", width="stretch"):
+                if not ALMACEN.activo:
+                    st.info("Falta poner ALMACEN_API_KEY en los secretos de la app (te la da Mitzi).")
+                else:
+                    try:
+                        ALMACEN.ping()
+                        st.success("✅ Conectada con la app de almacén.")
+                    except almacen.ErrorAlmacen as e:
+                        st.error(str(e))
             if st.button("📊 Actualizar reporte semanal", width="stretch"):
                 with st.spinner("Armando reporte…"):
                     actualizar_reporte()
@@ -1058,9 +1063,6 @@ def vista_oficina() -> None:
             if st.button(f"🔔 Tienes {nuevas} novedad{'es' if nuevas != 1 else ''} sin ver", type="tertiary"):
                 ir(vista="novedades", ver=None)
 
-    if mi_rol == "almacen" or vista == "almacen":
-        almacen_pruebas.mostrar()
-        return
     if qp.get("ver"):
         ficha(qp["ver"], usuario)
     elif vista == "recompra":
@@ -1817,6 +1819,39 @@ def eventos_mes(anio: int, mes: int) -> list[dict]:
     return google().eventos(CALENDAR_ID, a, b)
 
 
+def anticipos_futuros() -> list[dict]:
+    """Dinero ya recibido (anticipo del calendario + pagos registrados) de servicios de mañana en adelante,
+    de este mes y el siguiente. No es venta todavía: pasa a venta el día que se hace el servicio."""
+    h = hoy()
+    sig = (h.replace(day=1) + timedelta(days=32)).replace(day=1)
+    eventos = eventos_mes(h.year, h.month) + eventos_mes(sig.year, sig.month)
+    pagos = tabla("Pagos")
+    out = []
+    for ev in eventos:
+        if not es_servicio(ev):
+            continue
+        s = parsear_evento(ev, "Servicios CleanTox")
+        if fecha_servicio(s) <= h:
+            continue
+        monto = (s.anticipo or 0) + sum(p["Monto"] for p in g.pagos_de_evento(pagos, s.event_id))
+        if monto > 0:
+            out.append({"cliente": s.cliente or s.titulo_original, "fecha": fecha_servicio(s),
+                        "tipo": s.tipo_servicio, "monto": round(monto, 2)})
+    return sorted(out, key=lambda x: x["fecha"])
+
+
+def mostrar_anticipos_futuros() -> None:
+    fut = anticipos_futuros()
+    if not fut:
+        return
+    total = sum(x["monto"] for x in fut)
+    with st.expander(f"⏳ Anticipos de servicios por venir: {pesos(total)} ({len(fut)} servicios)"):
+        st.caption("Dinero que ya entró por servicios de mañana en adelante. No cuenta como venta todavía: "
+                   "pasa a la venta el día del servicio. Si el cliente cancela, no es venta (salvo penalización).")
+        for x in fut:
+            st.markdown(md(f"{x['fecha']:%d/%m} · **{x['cliente']}** · {x['tipo']} · {pesos(x['monto'])}"))
+
+
 def vista_cobranza(usuario: str) -> None:
     st.subheader("💰 Cobranza")
     meses = []
@@ -1843,6 +1878,8 @@ def vista_cobranza(usuario: str) -> None:
     faltan = len([s for s in servicios if fecha_servicio(s) > hoy() and not cobranza.es_sabado(s)])
     if faltan:
         st.caption(f"Faltan {faltan} servicios por hacer este mes (no cuentan todavía).")
+    if mes == hoy().replace(day=1):
+        mostrar_anticipos_futuros()
     adelantado = cobranza.por_reagendar(servicios, tabla("Pagos"), tabla("Cobros externos"))
     if sabados:
         st.caption(f"No cuentan {len(sabados)} servicios de sábado (reagendados, ese día no se trabaja). "
@@ -2527,6 +2564,8 @@ def vista_resumen(usuario: str) -> None:
               delta_color="normal" if resultado >= 0 else "inverse")
     if agendado > r["venta"]:
         st.caption(f"Con lo que falta por hacer este mes, la venta agendada es {pesos0(agendado)}.")
+    if mes == hoy().replace(day=1):
+        mostrar_anticipos_futuros()
     st.caption("Es un resumen administrativo, no fiscal: la venta es por servicio hecho (sin IVA); los gastos salen "
                "de Gastos 2026 (efectivo) y de los cargos de BanBajío (sin nómina); la nómina, de Nomina 2026.")
 

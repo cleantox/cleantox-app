@@ -36,7 +36,8 @@ TABLAS = {
     "Pagos": ["Fecha servicio", "Cliente", "Monto anticipo", "Monto liquidación", "Método de pago", "Registrado",
               "Estado", "Confirmó", "Fecha confirmación", "Notas",
               # columnas que usa la app (van ocultas al final)
-              "ID", "Event ID", "Fecha registro", "Referencia", "Abono sin IVA", "IVA a declarar"],
+              "ID", "Event ID", "Fecha registro", "Referencia", "Abono sin IVA", "IVA a declarar",
+              "IVA que se declara (práctica actual)"],
     "Bitacora": ["ID", "Registrado", "Event ID", "Fecha servicio", "Cliente", "Evento", "Hora",
                  "Coordinadora", "Hora programada", "Notas"],
     "Extras servicio": ["ID", "Registrado", "Event ID", "Fecha servicio", "Cliente", "Concepto", "Cantidad",
@@ -295,6 +296,8 @@ class Google:
             "Fecha confirmación": ahora().strftime("%Y-%m-%d %H:%M") if confirmado else "",
             "Notas": notas, "Event ID": event_id, "Referencia": referencia,
             "Abono sin IVA": abono(monto, metodo), "IVA a declarar": iva_a_declarar(monto),
+            # criterio legal arriba (todo cobro causa IVA); aquí lo que hoy se declara: solo banco/terminal
+            "IVA que se declara (práctica actual)": 0 if metodo == "Efectivo" else iva_a_declarar(monto),
         })
 
     def cambiar_estado(self, sheet_id: str, fila: int, estado: str, quien: str) -> None:
