@@ -252,7 +252,7 @@ def mostrar():
     except Exception as e:error_seguro(e);return
     import almacen_qr
     almacen_qr.preparar_navegacion(datos)
-    accion=st.selectbox('Acción',['Nuevo movimiento','Editar movimiento','Conteo físico','Compras','Planeación mensual','Mantenimiento y revisiones','Bitácoras diarias','Resumen y reportes','Lector QR y etiquetas','Existencias de prueba','Editar catálogos','Altas de catálogos','Ocultar / reactivar'],key='prueba_accion')
+    accion=st.selectbox('Acción',['Nuevo movimiento','Editar movimiento','Conteo físico','Compras','Planeación mensual','Mantenimiento y revisiones','Bitácoras diarias','Resumen y reportes','Lector QR y etiquetas','Importar catálogos','Existencias de prueba','Editar catálogos','Altas de catálogos','Ocultar / reactivar'],key='prueba_accion')
     if accion=='Nuevo movimiento':nuevo(datos)
     elif accion=='Editar movimiento':editar(datos)
     elif accion=='Conteo físico':
@@ -275,6 +275,9 @@ def mostrar():
         almacen_reportes.mostrar(datos)
     elif accion=='Lector QR y etiquetas':
         almacen_qr.mostrar(datos)
+    elif accion=='Importar catálogos':
+        import almacen_importacion
+        almacen_importacion.mostrar(datos)
     elif accion=='Editar catálogos':
         import almacen_catalogos
         almacen_catalogos.mostrar(datos)
