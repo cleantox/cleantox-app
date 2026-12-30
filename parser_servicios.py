@@ -69,8 +69,9 @@ POR_COTIZAR_RE = re.compile(r"a cotizar|por cotizar", re.I)
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 ORIGEN_RE = re.compile(r"^(instagram|ig|facebook|fb|tiktok|google|whatsapp|recomendaci[oó]n|referido|p[aá]gina web|web)$", re.I)
 MAS_IVA_RE = re.compile(r"(m[aá]s|\+)\s*iva", re.I)
-RESTAN_RE = re.compile(r"^\s*(restan|resta|saldo|pendiente|por pagar)\b", re.I)
+RESTAN_RE = re.compile(r"^\s*(restan|resta|saldo|pendientes?|por pagar|(total\s+(de\s+)?)?liquidaci[oó]n)\b", re.I)
 TASA_IVA = 0.16
+DIA_N_RE = re.compile(r"\bd[ií]a\s*[2-9]\b", re.I)   # "(día 2)", "dia 3": continuación de un servicio
 
 
 @dataclass
@@ -109,6 +110,7 @@ class Servicio:
     restan_en_evento: Optional[float] = None
     anticipo: float = 0.0
     anticipo_marcado: bool = False   # ✅ en el título
+    continuacion: bool = False       # "(día 2)" en el título: sigue un servicio de días antes; se cobra con aquél
     anticipo_metodo: str = ""        # Efectivo / Transferencia / Terminal / "" (no dice)
     base: Optional[float] = None     # precio del servicio SIN IVA (lo que se usa para cobrar)
     base_fuente: str = ""
@@ -188,6 +190,8 @@ def parsear_titulo(titulo: str) -> tuple[str, list[str], str]:
     marca, resto = (m.group(1).strip(), m.group(2).strip()) if m else ("", titulo)
 
     tokens = [re.sub(r"^[^\wÁÉÍÓÚÑ]+|[^\wÁÉÍÓÚÑ]+$", "", t) or t for t in resto.split()]
+    # códigos pegados: "LAVyREC", "POSTyENT" -> LAV, REC
+    tokens = [x for t in tokens for x in (re.split(r"y", t) if re.fullmatch(r"[A-Z]{2,}(?:y[A-Z]{2,})+", t) else [t])]
     codigos: list[str] = []
     i = 0
     es_cod = lambda t: t.isupper() and len(t) > 1
@@ -202,6 +206,7 @@ def parsear_titulo(titulo: str) -> tuple[str, list[str], str]:
         codigos.append(t)
         i += 1
     nombre = " ".join(tokens[i:])
+    nombre = re.sub(r"[\s(\-–]*\bd[ií]a\s*[2-9]\b[)\s]*", " ", nombre, flags=re.I)   # "(día 2)" no es parte del nombre
     nombre = re.sub(r"\s*\d{1,2}(:\d{2})?\s*(a\.?\s?m\.?|p\.?\s?m\.?|hrs?)\.?", " ", nombre, flags=re.I)
     nombre = re.sub(r"\s*\b\d{1,2}\s?:\s?\d{2}\b", " ", nombre)            # "9:00", "11 :30" sin a.m.
     nombre = re.sub(r"(\s+\d{1,2})+\s*$", "", nombre)                         # "Diego Chavez 10"
@@ -238,6 +243,7 @@ def parsear_evento(evento: dict, calendario: str = "") -> Servicio:
         direccion=(evento.get("location") or "").strip(),
         link_calendar=evento.get("htmlLink", ""),
         anticipo_marcado="✅" in (evento.get("summary") or ""),
+        continuacion=bool(DIA_N_RE.search(evento.get("summary") or "")),
     )
 
     descripcion = (evento.get("description") or "").replace("<br>", "\n")
@@ -253,6 +259,8 @@ def parsear_evento(evento: dict, calendario: str = "") -> Servicio:
     if bn:
         s.banos = bn.group(1)
     total_descuento = total_linea = None
+    menos = 0.0                              # "Menos $1,000.00 daño a piso": se resta del total
+    descuento_mas_iva = False
     hay_por_cotizar = menciona_iva = False
     total_mas_iva = conceptos_mas_iva = False
 
@@ -304,11 +312,16 @@ def parsear_evento(evento: dict, calendario: str = "") -> Servicio:
                 s.anticipo_metodo = metodo_de(linea) or s.anticipo_metodo
                 continue
 
+        if re.match(r"^\s*menos\b", linea, re.I) and montos and "%" not in linea:
+            menos += montos[0]
+            continue
+
         desc = DESCUENTO_RE.search(linea)
         if desc:
             s.descuento_pct = float(desc.group(1))
             if montos:
                 total_descuento = montos[-1]
+                descuento_mas_iva = bool(MAS_IVA_RE.search(linea))
             if TOTAL_RE.search(linea) and len(montos) >= 2:
                 total_linea = montos[0]
             continue
@@ -355,7 +368,8 @@ def parsear_evento(evento: dict, calendario: str = "") -> Servicio:
     tapete_rec = 0.0
     if es_recoleccion:
         tapete_rec = sum(c.importe for c in s.conceptos
-                         if c.importe is not None and re.search(r"tapete|alfombra", c.texto, re.I))
+                         if c.importe is not None and re.search(r"tapete|alfombra", c.texto, re.I)
+                         and not re.search(r"lavado|limpieza", c.texto, re.I))   # "Lavado alfombra" se hace hoy
 
     # Prioridad del total: descuento > Total > Subtotal+IVA > Subtotal > suma
     if total_descuento is not None:
@@ -377,7 +391,9 @@ def parsear_evento(evento: dict, calendario: str = "") -> Servicio:
 
     # ------------------------------------------------ precio SIN IVA (base para cobrar)
     if total_descuento is not None:
-        if s.iva is not None or total_mas_iva or menciona_iva:
+        if descuento_mas_iva:                 # "Desc. 10% $5,130 más IVA": ya es el precio sin IVA
+            s.base, s.base_fuente = total_descuento, "Total con descuento 'más IVA'"
+        elif s.iva is not None or total_mas_iva or menciona_iva:
             s.base, s.base_fuente = round(total_descuento / (1 + TASA_IVA), 2), "Total con descuento ÷ 1.16"
         else:
             s.base, s.base_fuente = total_descuento, "Total con descuento"
@@ -391,8 +407,22 @@ def parsear_evento(evento: dict, calendario: str = "") -> Servicio:
     elif suma > 0:
         s.base, s.base_fuente = round(suma, 2), "Suma de conceptos"
 
+    if menos and s.base is not None:
+        s.base = round(max(s.base - menos, 0.0), 2)
+        s.base_fuente += f" − ${menos:,.2f} (línea 'Menos')"
+        if s.total is not None:
+            s.total = round(max(s.total - (menos * (1 + TASA_IVA) if total_mas_iva or conceptos_mas_iva else menos), 0.0), 2)
+
     # Tapete recogido: no se vende hoy, se vende y cobra en la entrega
-    if tapete_rec and s.base is not None:
+    hay_otro_servicio = any(c not in {"REC", "TAP", "RECTAP", "ENT"} for c in (s.codigos or []))
+    # Servicio + recolección (LAV y REC) cuyo total ya no traía el tapete: p. ej. "total $1,200" del lavado y
+    # aparte "recolección de tapete $1,950". Restarle el tapete lo dejaría en cero.
+    tapete_rec_incluido = not (tapete_rec and s.base is not None and hay_otro_servicio
+                               and s.base - tapete_rec <= 0.5)
+    if tapete_rec and s.base is not None and not tapete_rec_incluido:
+        s.cobro_en_entrega = round(tapete_rec, 2)
+        s.base_fuente += " (el tapete se cobra en la entrega)"
+    elif tapete_rec and s.base is not None:
         s.cobro_en_entrega = round(tapete_rec, 2)
         s.base = round(max(s.base - tapete_rec, 0.0), 2)
         s.base_fuente += " − tapete (se cobra en la entrega)"

@@ -27,6 +27,8 @@ import calculos
 import cobranza
 import conciliacion
 import nomina
+import asistencia
+import candados
 import novedades
 import dotacion
 import enlaces
@@ -201,6 +203,13 @@ def personal() -> list[str]:
                    and str(f.get("Activo (SI/NO)", "SI")).strip().upper() != "NO"})
 
 
+def operadores() -> list[str]:
+    """Personal de campo: quita a quien tenga Puesto de administración (checa asistencia, pero no va a servicios)."""
+    filas = google().leer_tabla(SHEET_ID, "Personal")
+    admin = {f.get("Nombre", "").strip() for f in filas if "administra" in str(f.get("Puesto", "")).lower()}
+    return [p for p in personal() if p not in admin]
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def telefonos_personal() -> dict[str, str]:
     """Nombre -> celular a 10 dígitos (columna 'Teléfono' de la pestaña Personal)."""
@@ -295,6 +304,20 @@ def anticipo_para_pago(s) -> float:
     return 0.0 if ya else float(s.anticipo or 0)
 
 
+def principal_de(s):
+    """Para un evento "(día 2)": el primer día del mismo servicio (mismo cliente, con precio, hasta 14 días antes)."""
+    if not s.inicio:
+        return None
+    a = s.inicio.astimezone(TZ).date()
+    evs = google().eventos(CALENDAR_ID, datetime.combine(a - timedelta(days=14), datetime.min.time(), TZ),
+                           datetime.combine(a, datetime.min.time(), TZ))
+    yo = cobranza.clave_cliente(s.cliente or "")
+    cands = [x for x in (parsear_evento(e, "Servicios CleanTox") for e in evs if es_servicio(e))
+             if x.event_id != s.event_id and not x.continuacion and x.base is not None
+             and cobranza.clave_cliente(x.cliente or "") == yo]
+    return max(cands, key=lambda x: x.inicio) if cands else None
+
+
 def pago_repetido(s, monto: float, metodo: str) -> bool:
     """¿Ya hay un pago igual (mismo servicio, monto y método) registrado en los últimos 15 minutos?"""
     limite = datetime.now(TZ) - timedelta(minutes=15)
@@ -306,6 +329,211 @@ def pago_repetido(s, monto: float, metodo: str) -> bool:
         if abs(float(p["Monto"]) - float(monto)) < 0.01 and p.get("Método") == metodo and cuando >= limite:
             return True
     return False
+
+# =================================================================== candados de pagos (29-dic-2026)
+
+METODOS_COBRO = ["Efectivo", "Transferencia", calculos.CLIP]
+ETIQUETA_METODO = {"Efectivo": "Efectivo", "Transferencia": "Transferencia", calculos.CLIP: "Clip (tarjeta)"}
+
+
+def chequeo_pago(s, monto: float, metodo: str) -> dict:
+    pagos = tabla("Pagos")
+    return candados.revisar(s, monto, metodo, g.pagos_de_evento(pagos, s.event_id), pagos, cuenta(s), hoy())
+
+
+def intentar_pago(key: str, s, monto: float, metodo: str, guardar, extra: dict | None = None) -> str:
+    """Pasa el pago por los candados. guardar(monto, metodo, anticipo: bool, autorizo: str, extra) lo escribe.
+    Si hay bloqueo o aviso, lo deja pendiente en pantalla (panel_candado) y NO guarda."""
+    r = chequeo_pago(s, monto, metodo)
+    if r["anticipo"]:
+        guardar(monto, metodo, True, "", extra or {})
+        return "anticipo"
+    if r["bloqueo"] or r["avisos"]:
+        st.session_state[f"cand_{key}"] = {"monto": monto, "metodo": metodo, "r": r, "extra": extra or {}}
+        return "pendiente"
+    guardar(monto, metodo, False, "", extra or {})
+    return "ok"
+
+
+def panel_candado(key: str, usuario: str, guardar) -> None:
+    """Muestra por qué no se guardó un pago; contacto@ puede autorizar la excepción con motivo."""
+    pend = st.session_state.get(f"cand_{key}")
+    if not pend:
+        return
+    r = pend["r"]
+    if r["bloqueo"]:
+        st.error(_fechas_visible(f"🔒 No se guardó: {r['bloqueo']}"))
+        if r["existente"]:
+            st.caption(_fechas_visible(md("Pago que ya está: " + candados.describir(r["existente"]))))
+    for a in r["avisos"]:
+        st.warning(_fechas_visible(md(a)))
+    c1, c2 = st.columns(2)
+    if r["bloqueo"]:
+        if candados.puede_autorizar(usuario):
+            motivo = st.text_input("Motivo de la excepción (obligatorio)", key=f"mot_{key}")
+            if c1.button("Autorizar y guardar", key=f"aut_{key}", type="primary") and motivo.strip():
+                guardar(pend["monto"], pend["metodo"], False, f"{usuario} · {motivo.strip()}", pend["extra"])
+                st.session_state.pop(f"cand_{key}", None)
+                refrescar(); st.rerun()
+        else:
+            st.caption(_fechas_visible("Si de verdad es otro pago, avisa a la oficina: solo contacto@ puede autorizarlo."))
+    elif c1.button("Sí, es otro pago: guardar", key=f"sig_{key}", type="primary"):
+        guardar(pend["monto"], pend["metodo"], False, "", pend["extra"])
+        st.session_state.pop(f"cand_{key}", None)
+        refrescar(); st.rerun()
+    if c2.button("Cancelar", key=f"can_{key}"):
+        st.session_state.pop(f"cand_{key}", None)
+        st.rerun()
+
+
+def depositos_libres_banco(monto: float | None = None, dias: int = 20) -> list[dict]:
+    """Depósitos de BanBajío sin ligar; si se da monto, primero los que coinciden (±$1)."""
+    if conciliacion.HOJA_MOV not in google().pestanas(SHEET_ID):
+        return []
+    libres = conciliacion.depositos_libres(tabla(conciliacion.HOJA_MOV), hoy(), dias=dias)
+    if monto:
+        libres.sort(key=lambda m: abs(g.numero(m.get("Importe")) - monto))
+    return libres
+
+
+def etiqueta_deposito(m: dict) -> str:
+    return (f"{pesos(g.numero(m.get('Importe')))} · {m.get('Fecha')} · {m.get(conciliacion.COL_CONTRA, '')} · "
+            f"{m.get('Concepto', '')}")[:110]
+
+
+def ligar_deposito(m: dict, etiqueta: str) -> None:
+    google().actualizar(SHEET_ID, conciliacion.HOJA_MOV, m["_fila"],
+                        {conciliacion.COL_CLIENTE: etiqueta, "Estado": "Conciliado"})
+
+
+def nota_anticipo(s) -> str:
+    return f"Es el anticipo del calendario ({pesos(s.anticipo)} {s.anticipo_metodo or ''}); no se suma otra vez."
+
+
+def guardar_oficina(s, usuario: str):
+    """Función para guardar un pago desde la oficina (ficha o Cobranza), ya revisado por los candados.
+    Efectivo: confirmado. Transferencia: confirmada solo si se eligió el depósito; si no, 'Por confirmar'.
+    Clip: confirmado si se anotó el neto que depositó Clip; si no, 'Por confirmar'."""
+    def guardar(monto, metodo, es_anticipo, autorizo, extra):
+        dep = extra.get("deposito")
+        neto = extra.get("neto")
+        if es_anticipo:
+            estado = g.ANTICIPO_CONFIRMADO
+        elif metodo == "Efectivo" or (metodo == "Transferencia" and dep) or (metodo in calculos.TARJETA and neto):
+            estado = g.CONFIRMADO
+        else:
+            estado = g.POR_CONFIRMAR
+        notas = " ".join(x for x in ((nota_anticipo(s) if es_anticipo else ""), extra.get("notas", "")) if x)
+        pid = google().agregar_pago(
+            SHEET_ID, fecha_servicio=fecha_servicio(s).isoformat(), event_id=s.event_id, cliente=s.cliente,
+            monto=monto, metodo=metodo, referencia=extra.get("ref", "") or (str(dep.get("Clave de rastreo", "")) if dep else ""),
+            registro=usuario, estado=estado, notas=notas, anticipo=anticipo_para_pago(s), autorizo=autorizo,
+            neto_clip=neto or (calculos.neto_clip(monto) if metodo in calculos.TARJETA else None),
+            grupo=extra.get("grupo", ""))
+        if dep and not extra.get("no_ligar"):
+            ligar_deposito(dep, f"{s.cliente} · {fecha_servicio(s)} · " + ("anticipo" if es_anticipo else f"pago {pid}")
+                           + (f" · grupo {extra['grupo']}" if extra.get("grupo") else ""))
+        return pid
+    return guardar
+
+
+def repartir_pago(servs: list, usuario: str, key: str, deposito: dict | None = None) -> None:
+    """Un pago (o un depósito) que cubre varios servicios del mismo cliente. La suma debe ser igual al pago."""
+    falta = {x.event_id: max((cuenta(x)["pendiente"] or 0) - (cuenta(x).get("por_confirmar") or 0), 0.0)
+             for x in servs}
+    with st.form(f"f_{key}"):
+        if deposito:
+            total = g.numero(deposito.get("Importe"))
+            metodo = "Transferencia"
+            st.markdown(_fechas_visible(f"Depósito de **{pesos(total)}**: ¿cuánto va a cada servicio?"))
+            dep = deposito
+        else:
+            c1, c2 = st.columns(2)
+            total = c1.number_input("Pago total", min_value=0.0, step=50.0, key=f"tot_{key}")
+            metodo = c2.selectbox("Método", METODOS_COBRO, format_func=ETIQUETA_METODO.get, key=f"met_{key}")
+            dep = None
+            if metodo == "Transferencia":
+                dep = st.selectbox("Depósito de BanBajío", [None] + depositos_libres_banco(total),
+                                   format_func=lambda m: "(todavía no llega: queda por confirmar)" if m is None
+                                   else etiqueta_deposito(m), key=f"dep_{key}")
+        partes = {}
+        for x in servs:
+            partes[x.event_id] = st.number_input(
+                f"{fecha_servicio(x):%d/%m} · {x.tipo_servicio} (falta {pesos(calculos.cobrar(falta[x.event_id], metodo))})",
+                min_value=0.0, step=50.0, key=f"p_{key}_{x.event_id}")
+        motivo = st.text_input("Motivo de la excepción (solo contacto@, si algún servicio queda bloqueado)",
+                               key=f"mot_{key}") if candados.puede_autorizar(usuario) else ""
+        enviar = st.form_submit_button("Repartir y guardar", type="primary", width="stretch")
+    if not enviar:
+        return
+    usadas = {e: v for e, v in partes.items() if v > 0}
+    if not usadas or not candados.repartir_ok(total, list(usadas.values())):
+        st.error(_fechas_visible(f"La suma de lo repartido ({pesos(sum(usadas.values()))}) tiene que ser igual al pago "
+                                 f"({pesos(total)})."))
+        return
+    if dep is not None and abs(g.numero(dep.get("Importe")) - total) > 1:
+        st.error(_fechas_visible("El depósito elegido no es del mismo monto que el pago total."))
+        return
+    pagos = tabla("Pagos")
+    revisiones = {e: candados.revisar(next(x for x in servs if x.event_id == e), v, metodo,
+                                      g.pagos_de_evento(pagos, e), pagos, cuenta(next(x for x in servs if x.event_id == e)),
+                                      hoy()) for e, v in usadas.items()}
+    bloqueos = {e: r for e, r in revisiones.items() if r["bloqueo"]}
+    if bloqueos and not (candados.puede_autorizar(usuario) and motivo.strip()):
+        for e, r in bloqueos.items():
+            x = next(y for y in servs if y.event_id == e)
+            st.error(_fechas_visible(md(f"🔒 {fecha_servicio(x):%d/%m} · {x.tipo_servicio}: {r['bloqueo']} "
+                                        + candados.describir(r["existente"]))))
+        st.caption(_fechas_visible("No se guardó nada." + ("" if candados.puede_autorizar(usuario) else
+                                                           " Solo contacto@ puede autorizar la excepción.")))
+        return
+    import uuid
+    grupo = uuid.uuid4().hex[:6].upper()
+    ids = []
+    for e, v in usadas.items():
+        x = next(y for y in servs if y.event_id == e)
+        aut = f"{usuario} · {motivo.strip()}" if e in bloqueos else ""
+        ids.append(guardar_oficina(x, usuario)(v, metodo, revisiones[e]["anticipo"], aut,
+                                               {"deposito": dep, "no_ligar": True, "grupo": grupo,
+                                                "notas": f"Pago repartido {pesos(total)} (grupo {grupo})"}))
+    if dep is not None:
+        x0 = servs[0]
+        ligar_deposito(dep, f"{x0.cliente} · grupo {grupo} · pagos {', '.join(ids)}")
+    refrescar()
+    st.session_state["aviso_rep"] = f"Pago de {pesos(total)} repartido en {len(ids)} servicios (grupo {grupo})."
+    st.rerun()
+
+
+def formulario_pago_oficina(s, usuario: str, key: str) -> None:
+    ec = cuenta(s)
+    falta = max((ec["pendiente"] or 0) - (ec.get("por_confirmar") or 0), 0.0)
+    metodo = st.radio("Método", METODOS_COBRO, horizontal=True, key=f"m_{key}", format_func=ETIQUETA_METODO.get)
+    sugerido = calculos.cobrar(falta, metodo)
+    dep, neto = None, None
+    with st.form(f"f_{key}"):
+        monto = st.number_input("Monto", min_value=0.0, value=float(sugerido), step=100.0)
+        if metodo == "Transferencia":
+            libres = depositos_libres_banco(monto or sugerido)
+            opciones = [None] + libres
+            dep = st.selectbox("Depósito de BanBajío", opciones, format_func=lambda m: "(todavía no llega: queda por "
+                               "confirmar)" if m is None else etiqueta_deposito(m), key=f"dep_{key}")
+        elif metodo == calculos.CLIP:
+            neto = st.number_input("Neto que depositó Clip (de la cuenta Clip; vacío = por confirmar)",
+                                   min_value=0.0, step=10.0, value=0.0) or None
+        ref = st.text_input("Referencia / folio (opcional)")
+        enviar = st.form_submit_button("Registrar", width="stretch")
+    guardar = guardar_oficina(s, usuario)
+    if enviar:
+        if monto <= 0:
+            st.error(_fechas_visible("El monto debe ser mayor a cero."))
+        elif dep is not None and abs(g.numero(dep.get("Importe")) - monto) > 1:
+            st.error(_fechas_visible("El depósito elegido no es del mismo monto. Si un depósito paga varios servicios, "
+                                     "usa 'Repartir pago' en Cobranza."))
+        else:
+            if intentar_pago(key, s, monto, metodo, lambda *a: guardar(*a),
+                             {"deposito": dep, "neto": neto, "ref": ref.strip()}) != "pendiente":
+                refrescar(); st.rerun()
+    panel_candado(key, usuario, lambda *a: guardar(*a))
 
 
 def cierre_de(s) -> dict | None:
@@ -439,7 +667,7 @@ def vista_coordinadora(qp) -> None:
 
     # ---------------- quién eres
     st.subheader("1 · ¿Quién eres?")
-    nombres = personal()
+    nombres = operadores()
     if "quien" not in st.session_state:
         previa = coordinadora_de(s)
         if previa and (previa in nombres or not nombres):
@@ -528,6 +756,16 @@ def vista_coordinadora(qp) -> None:
 
     # ---------------- cobro
     st.subheader("7 · Cobro")
+    s_dia = s
+    if s.continuacion:                   # "(día 2)": se cobra con la cuenta del primer día
+        principal = principal_de(s)
+        if principal:
+            st.caption(_fechas_visible(f"Este es un día más del servicio del {fecha_servicio(principal):%d/%m}: "
+                                       f"el cobro es el mismo para todos los días."))
+            s = principal
+        else:
+            st.warning(_fechas_visible("Este evento dice 'día 2' pero no encontré el primer día del servicio. "
+                                       "Avisa a la oficina antes de cobrar."))
     ec = cuenta(s)
     ya_pagos = g.pagos_de_evento(tabla("Pagos"), s.event_id)
     for p in ya_pagos:
@@ -538,54 +776,97 @@ def vista_coordinadora(qp) -> None:
     if directo and not ec["liquidado"]:
         st.info(_fechas_visible("💬 Marcado: el cliente paga directo a la oficina. La oficina lo confirma con el banco; "
                 "no tienes que cobrar."))
+    falta = max((ec["pendiente"] or 0) - (ec.get("por_confirmar") or 0), 0.0) if ec["pendiente"] is not None else None
     if ec["pendiente"] is None:
-        st.warning(_fechas_visible("El calendario no trae el monto de este servicio. Pregúntale a Citlalin (ventas) cuánto cobrar "
-                   "o si el cliente ya pagó."))
+        st.warning(_fechas_visible("El calendario no trae el monto de este servicio. No registres el cobro todavía: "
+                                   "avisa a la oficina para que pongan el precio."))
+        if st.button("📣 Avisar a la oficina", key="sin_precio", width="stretch"):
+            try:
+                gg.enviar_correo(NOTIFICAR_A, f"💲 Servicio sin precio – {s.cliente}",
+                                 f"{quien} está en el servicio de {s.cliente} ({s.tipo_servicio} · {hora}) y el "
+                                 f"calendario no trae el precio. Ponlo en el evento para que pueda cobrar.\n\n{APP_URL}\n")
+                st.success(_fechas_visible("Listo, la oficina ya sabe. Espera a que pongan el precio."))
+            except Exception:
+                st.error(_fechas_visible("No se pudo mandar el aviso. Llama a la oficina."))
     elif ec["nada_hoy"]:
         st.info(_fechas_visible(f"🚚 Hoy solo se recoge el tapete. No cobres nada: se cobra el día de la entrega "
                 f"({pesos(s.cobro_en_entrega)} + IVA)."))
     elif ec["liquidado"]:
         st.success(_fechas_visible("✅ Este servicio ya está pagado. No cobres nada."))
+    elif falta <= 0.5:
+        st.success(_fechas_visible("✅ Ya está pagado: hay una transferencia o pago con tarjeta que la oficina está "
+                                   "confirmando con el banco. No cobres otra vez."))
     else:
+        if ec.get("por_confirmar"):
+            st.caption(_fechas_visible("Hay un pago por transferencia o tarjeta que la oficina está confirmando; ya se "
+                                       "descontó de lo que cobras."))
         if s.cobro_en_entrega:
             st.caption(_fechas_visible(f"El tapete ({pesos(s.cobro_en_entrega)} + IVA) NO se cobra hoy: se cobra en la entrega."))
-        c1, c2 = st.columns(2)
-        c1.metric("Si paga en efectivo", pesos(ec["efectivo"]))
-        c2.metric("Si paga con transferencia o terminal", pesos(ec["transferencia"]))
         if ec["extras_por_aprobar"] > 0:
             st.caption(_fechas_visible(f"Hay {pesos(ec['extras_por_aprobar'])} + IVA en extras esperando aprobación (aún no se suman)."))
         elif ec["extras_por_aprobar"] < 0:
             st.caption(_fechas_visible(f"Hay piezas quitadas por {pesos(-ec['extras_por_aprobar'])} + IVA esperando aprobación "
                        f"(el saldo todavía no baja)."))
-        metodo = st.radio("¿Cómo pagó?", METODOS, horizontal=True, key="metodo_cobro")
-        sugerido = ec["efectivo"] if metodo == "Efectivo" else ec["transferencia"]
-        with st.form("cobro", clear_on_submit=True):
-            monto = st.number_input("Monto recibido", min_value=0.0, step=50.0, value=float(sugerido))
+        st.info(_fechas_visible(f"🏦 Si paga por **transferencia** son **{pesos(calculos.cobrar(falta, 'Transferencia'))}** "
+                                f"(IVA incluido)."))
+        metodo = st.radio("¿Cómo va a pagar?", METODOS_COBRO, horizontal=True, key="metodo_cobro",
+                          format_func=ETIQUETA_METODO.get)
+        sugerido = calculos.cobrar(falta, metodo)
+        st.metric(f"Cobra · {ETIQUETA_METODO[metodo]}", pesos(sugerido))
+        if metodo == calculos.CLIP:
+            st.caption(_fechas_visible("Incluye el 4 % por pagar con tarjeta. La oficina lo revisa contra la cuenta de Clip."))
+        elif metodo == "Transferencia":
+            st.caption(_fechas_visible("El monto de la transferencia no se cambia. La oficina la confirma con el banco."))
+
+        def guardar_coord(monto, metodo, es_anticipo, autorizo, extra):
+            pid = gg.agregar_pago(
+                SHEET_ID, fecha_servicio=fecha_servicio(s).isoformat(), event_id=s.event_id, cliente=s.cliente,
+                monto=monto, metodo=metodo, referencia="", registro=quien,
+                estado=g.ANTICIPO_CONFIRMADO if es_anticipo else g.REPORTADO,
+                notas=(nota_anticipo(s) + " " if es_anticipo else "") + extra.get("notas", ""),
+                anticipo=anticipo_para_pago(s), autorizo=autorizo,
+                neto_clip=calculos.neto_clip(monto) if metodo in calculos.TARJETA else None)
+            cuerpo = (f"{quien} reportó un pago.\n\nCliente: {s.cliente}\nServicio: {s.tipo_servicio} · {hora}\n"
+                      f"Monto: {pesos(monto)} ({ETIQUETA_METODO.get(metodo, metodo)})\n")
+            if metodo == "Efectivo":
+                cuerpo += f"Queda por cobrar: {pesos(max(falta - calculos.abono(monto, metodo), 0))}\n"
+            else:
+                cuerpo += "Por confirmar con el banco / Clip.\n"
+            cuerpo += f"Notas: {extra.get('notas') or '—'}\nFolio: {pid}\n\nRevísalo en: {APP_URL}\n"
+            try:
+                gg.enviar_correo(NOTIFICAR_A, f"💵 {ETIQUETA_METODO.get(metodo, metodo)} reportado {pesos(monto)} – "
+                                              f"{s.cliente}", cuerpo)
+            except Exception:
+                pass
+            refrescar()
+            st.session_state["n_cobro"] = st.session_state.get("n_cobro", 0) + 1     # formulario limpio
+            st.session_state["aviso"] = (f"Pago de {pesos(monto)} registrado. Folio {pid}."
+                                         + ("" if metodo == "Efectivo" else " La oficina lo confirma con el banco."))
+
+        with st.form(f"cobro_{st.session_state.get('n_cobro', 0)}_{metodo}"):
+            if metodo == "Efectivo":
+                monto = st.number_input("¿Cuánto te pagó en efectivo?", min_value=0.0, step=50.0, value=float(sugerido))
+                motivo = st.text_input("Si cobraste otra cantidad, ¿por qué?",
+                                       help="Obligatorio si el monto no es el que marca la app.")
+            else:                                    # transferencia y tarjeta: el monto lo pone la app, no se edita
+                monto, motivo = sugerido, ""
+                st.markdown(_fechas_visible(f"Monto: **{pesos(sugerido)}**"))
             notas = st.text_input("Notas (opcional)")
-            seguro = st.checkbox("Confirmo que recibí este pago")
+            seguro = st.checkbox("Confirmo que recibí este pago" if metodo == "Efectivo"
+                                 else "Confirmo que el cliente hizo el pago por este monto")
             enviar = st.form_submit_button("Registrar pago", type="primary", width="stretch")
         if enviar:
             if monto <= 0 or not seguro:
                 st.error(_fechas_visible("Pon el monto y marca la casilla para confirmar."))
-            elif pago_repetido(s, monto, metodo):
-                st.error(_fechas_visible("Este pago ya quedó registrado hace unos minutos (mismo monto y forma de pago). "
-                         "No lo registres otra vez; si de verdad es otro pago, avisa a la oficina."))
+            elif abs(monto - sugerido) > 1 and not motivo.strip():
+                st.error(_fechas_visible(f"Cobraste otra cantidad que {pesos(sugerido)}: escribe el motivo."))
             else:
-                pid = gg.agregar_pago(SHEET_ID, fecha_servicio=fecha_servicio(s).isoformat(), event_id=s.event_id,
-                                      cliente=s.cliente, monto=monto, metodo=metodo, referencia="",
-                                      registro=quien, estado=g.REPORTADO, notas=notas.strip(),
-                                      anticipo=anticipo_para_pago(s))
-                restante = calculos.cobrar(max(ec["pendiente"] - calculos.abono(monto, metodo), 0), metodo)
-                try:
-                    gg.enviar_correo(NOTIFICAR_A, f"💵 {metodo} reportado {pesos(monto)} – {s.cliente}",
-                                     f"{quien} reportó un pago.\n\nCliente: {s.cliente}\nServicio: {s.tipo_servicio} · {hora}\n"
-                                     f"Monto: {pesos(monto)} ({metodo})\nQueda por cobrar: {pesos(restante)} si paga igual\n"
-                                     f"Notas: {notas.strip() or '—'}\nFolio: {pid}\n\nConfírmalo en: {APP_URL}\n")
-                except Exception:
-                    st.warning(_fechas_visible("Se guardó, pero no se pudo mandar el aviso por correo. Avisa a la oficina."))
-                refrescar()
-                st.session_state["aviso"] = f"Pago de {pesos(monto)} registrado. Folio {pid}."
-                st.rerun()
+                texto = " · ".join(x for x in (
+                    f"Cobró otra cantidad (app decía {pesos(sugerido)}): {motivo.strip()}" if abs(monto - sugerido) > 1 else "",
+                    notas.strip()) if x)
+                if intentar_pago("coord", s, monto, metodo, guardar_coord, {"notas": texto}) != "pendiente":
+                    st.rerun()
+        panel_candado("coord", quien, guardar_coord)
 
     if not ec["liquidado"] and not ec["nada_hoy"] and not directo:
         with st.expander("💬 El cliente ya pagó o va a pagar directo a la oficina"):
@@ -599,6 +880,8 @@ def vista_coordinadora(qp) -> None:
                 refrescar()
                 st.session_state["aviso"] = "Listo: la oficina confirmará el pago con el banco."
                 st.rerun()
+
+    s = s_dia                            # de aquí en adelante, el evento de hoy
 
     # ---------------- cierre
     st.subheader("8 · Terminar y cierre con el cliente")
@@ -754,11 +1037,11 @@ def formulario_cierre(s, quien: str, ec: dict) -> None:
         asignados = [x.strip() for a in g.de_evento(tabla("Asignaciones"), s.event_id)
                      for x in str(a.get("Personal", "")).split(",") if x.strip()]
         defaults = {"metros": s.metros, "banos": s.banos,
-                    "operadores": asignados or ([quien] if quien in personal() else [])}
+                    "operadores": asignados or ([quien] if quien in operadores() else [])}
         for k in CAMPOS_CIERRE:
             v = datos.get(k, defaults.get(k))
             if k == "operadores":
-                v = [x for x in (v or []) if x in personal()]
+                v = [x for x in (v or []) if x in operadores()]
             if v is not None:
                 st.session_state[k] = v
         for i, _ in enumerate(tareas):
@@ -777,7 +1060,7 @@ def formulario_cierre(s, quien: str, ec: dict) -> None:
     amueblado = c1.radio("Amueblado", ["Sí", "No"], horizontal=True, index=None, key="amueblado", **guarda)
     cristales = c2.text_input("Cristales", key="cristales", **guarda)
     otros = st.text_input("Otros", key="otros", **guarda)
-    operadores = st.multiselect("Operadores que fueron", personal(), key="operadores", **guarda)
+    operadores_sel = st.multiselect("Operadores que fueron", operadores(), key="operadores", **guarda)
 
     st.divider()
     st.markdown(_fechas_visible("**Parte del cliente** — pásale el celular al cliente"))
@@ -810,7 +1093,7 @@ def formulario_cierre(s, quien: str, ec: dict) -> None:
                 "Amueblado": amueblado or "", "Cristales": cristales, "Otros": otros,
                 "Tareas hechas": " | ".join(hechas),
                 "Tareas pendientes": " | ".join([t for t in tareas if t not in hechas] + ([pendientes] if pendientes else [])),
-                "Operadores": ", ".join(operadores), "Coordinadora": quien, "Satisfacción": satis, "Trato": trato,
+                "Operadores": ", ".join(operadores_sel), "Coordinadora": quien, "Satisfacción": satis, "Trato": trato,
                 "Agendar de nuevo": agendar or "", "Comentarios": comentarios, "Nombre de quien firma": nombre.strip(),
                 "Firma (archivo)": fid, "Total sin IVA": ec["base"], "Pendiente sin IVA": ec["pendiente"]})
             if satis != CARAS[0] or trato != CARAS[0]:
@@ -819,7 +1102,7 @@ def formulario_cierre(s, quien: str, ec: dict) -> None:
                                      f"Cliente: {s.cliente} ({s.telefono})\nServicio: {s.tipo_servicio} · "
                                      f"{fecha_servicio(s):%d/%m/%Y}\nSatisfacción: {satis}   Trato: {trato}\n"
                                      f"Comentarios: {comentarios or '—'}\nCoordinadora: {quien}\n"
-                                     f"Operadores: {', '.join(operadores)}\n\nLlámale hoy. App: {APP_URL}\n")
+                                     f"Operadores: {', '.join(operadores_sel)}\n\nLlámale hoy. App: {APP_URL}\n")
                 except Exception:
                     pass
         refrescar()
@@ -926,10 +1209,11 @@ def es_duena(usuario: str) -> bool:
 PANTALLAS = {
     "dueña": {"📅 Agenda": None, "📊 Resumen": "resumen", "🌐 Global 2026": "global",
               "📈 Estado de resultados": "resultados", "🎯 Indicadores": "indicadores", "🚐 Plan": "plan",
-              "💰 Cobranza": "cobranza", "🧾 Gastos": "gastos", "📞 Recompra": "recompra"},
+              "💰 Cobranza": "cobranza", "🧾 Gastos": "gastos", "📞 Recompra": "recompra",
+              "🕒 Asistencia": "asistencia"},
     # Sin encargado de operaciones (Ian ya no está), administración también arma el plan de mañana.
     "administración": {"📅 Agenda": None, "🚐 Plan de mañana": "plan", "💰 Cobranza": "cobranza",
-                       "🧾 Gastos": "gastos", "📞 Recompra": "recompra"},
+                       "🧾 Gastos": "gastos", "📞 Recompra": "recompra", "🕒 Asistencia": "asistencia"},
     "operaciones": {"📅 Agenda": None, "🚐 Plan de mañana": "plan", "🧾 Gastos": "gastos"},
     # rrhh: registra gastos pero no aprueba; ve cobranza y recompra; no ve la hoja Central
     "rrhh": {"📅 Agenda": None, "🚐 Plan de mañana": "plan", "💰 Cobranza": "cobranza",
@@ -1091,6 +1375,8 @@ def vista_oficina() -> None:
         vista_resumen(usuario)
     elif vista == "gastos":
         vista_gastos(usuario)
+    elif vista == "asistencia":
+        vista_asistencia(usuario)
     else:
         vista_agenda(usuario)
 
@@ -1120,7 +1406,7 @@ def choferes() -> list[str]:
     ch = sorted({f.get("Nombre", "").strip() for f in filas
                  if "chofer" in str(f.get("Puesto", "")).lower() and f.get("Nombre", "").strip()
                  and str(f.get("Activo (SI/NO)", "SI")).strip().upper() != "NO"})
-    return ch or personal()
+    return ch or operadores()
 
 
 def etiqueta(s) -> str:
@@ -1220,7 +1506,7 @@ def vista_plan(usuario: str) -> None:
         return
 
     guardadas = {a.get("Event ID"): a for a in tabla("Asignaciones")}
-    gente = personal()
+    gente = operadores()
     st.caption(_fechas_visible(f"{DIAS[dia.weekday()]} {dia.day} {MESES[dia.month - 1]} · {len(servicios)} servicios. "
                "En cada servicio elige primero a la **coordinadora** y después al resto."))
 
@@ -1496,7 +1782,7 @@ def vista_agenda(usuario: str) -> None:
 
 def avisos_oficina(usuario: str, tardes: set, servicios: list) -> None:
     gg = google()
-    pend = [p for p in tabla("Pagos") if p.get("Estado") == g.REPORTADO]
+    pend = [p for p in tabla("Pagos") if p.get("Estado") in (g.REPORTADO, g.POR_CONFIRMAR)]
     por_aprobar = [e for e in tabla("Extras servicio") if e.get("Estado") == "Por aprobar"]
     hace7 = (hoy() - timedelta(days=7)).isoformat()
     bajas = [c for c in tabla("Cierres") if c.get("Fecha servicio", "") >= hace7
@@ -1516,13 +1802,13 @@ def avisos_oficina(usuario: str, tardes: set, servicios: list) -> None:
                     ir(ver=b.get("Event ID"))
 
     if rol(usuario) in ("dueña", "administración", "rrhh"):
-        no_llegan = conciliacion.sin_llegar(tabla("Pagos"), datetime.now(TZ))
+        no_llegan = candados.transferencias_atrasadas(tabla("Pagos"), hoy())
         movs = tabla(conciliacion.HOJA_MOV) if no_llegan else []
         quiza = conciliacion.posibles(no_llegan, movs) if no_llegan else {}
         if no_llegan:
             with st.expander(f"🏦 Transferencias que no han llegado al banco ({len(no_llegan)}) · "
                              f"{pesos(g.sumar(no_llegan))}", expanded=True):
-                st.caption(_fechas_visible("La coordinadora las reportó hace más de 48 h y no aparece el depósito en BanBajío. "
+                st.caption(_fechas_visible("Llevan 2 días hábiles o más sin depósito en BanBajío. No cuentan como cobradas. "
                            "Pide el comprobante al cliente y revisa que la cuenta destino sea la de CleanTox."))
                 for p in no_llegan:
                     st.markdown(_fechas_visible(md(f":red[**{pesos(p['Monto'])}**] {p.get('Cliente', '')} · servicio "
@@ -1558,11 +1844,7 @@ def avisos_oficina(usuario: str, tardes: set, servicios: list) -> None:
                 st.markdown(_fechas_visible(md(f"**{pesos(p['Monto'])}** {p.get('Método', '')} · {p.get('Cliente', '')} · "
                                f"{p.get('Registró', '')} · {p.get('Registrado', '')}"
                                + (f" · _{p['Notas']}_" if p.get("Notas") else ""))))
-                c1, c2 = st.columns(2)
-                if c1.button("Confirmar", key=f"ok_{p['ID']}", width="stretch"):
-                    gg.cambiar_estado(SHEET_ID, p["_fila"], g.CONFIRMADO, usuario); refrescar(); st.rerun()
-                if c2.button("Rechazar", key=f"no_{p['ID']}", width="stretch"):
-                    gg.cambiar_estado(SHEET_ID, p["_fila"], g.RECHAZADO, usuario); refrescar(); st.rerun()
+                confirmar_pago(p, usuario)
 
     if por_aprobar:
         with st.expander(f"⏳ Extras por aprobar ({len(por_aprobar)})"):
@@ -1574,6 +1856,39 @@ def avisos_oficina(usuario: str, tardes: set, servicios: list) -> None:
             for c in bajas:
                 st.markdown(_fechas_visible(md(f"**{c.get('Cliente')}** {c.get('Fecha servicio')} · Satisfacción {c.get('Satisfacción')}"
                                f" · Trato {c.get('Trato')} · {c.get('Comentarios') or ''} · Tel {c.get('Teléfono')}")))
+
+
+def confirmar_pago(p: dict, usuario: str) -> None:
+    """Efectivo: se confirma con un clic. Transferencia: solo ligándola a un depósito de BanBajío (o contacto@ sin
+    depósito, con motivo). Clip: anotando el neto que depositó Clip (se ve en la cuenta Clip)."""
+    gg = google()
+    pid, metodo, monto = p.get("ID"), p.get("Método"), g.numero(p.get("Monto"))
+    c1, c2 = st.columns(2)
+    if metodo == "Transferencia":
+        libres = depositos_libres_banco(monto)
+        dep = st.selectbox("Depósito", [None] + libres, key=f"cdep_{pid}",
+                           format_func=lambda m: "Elige el depósito de BanBajío" if m is None else etiqueta_deposito(m))
+        if c1.button("Confirmar con este depósito", key=f"ok_{pid}", width="stretch", disabled=dep is None):
+            gg.cambiar_estado(SHEET_ID, p["_fila"], g.CONFIRMADO, usuario)
+            ligar_deposito(dep, f"{p.get('Cliente', '')} · {p.get('Fecha servicio', '')} · pago {pid}")
+            refrescar(); st.rerun()
+        if candados.puede_autorizar(usuario):
+            motivo = st.text_input("Confirmar sin depósito: motivo (otra cuenta, depósito sin nombre…)", key=f"sd_{pid}")
+            if st.button("Confirmar sin depósito", key=f"oksd_{pid}") and motivo.strip():
+                gg.cambiar_estado(SHEET_ID, p["_fila"], g.CONFIRMADO, usuario)
+                gg.actualizar(SHEET_ID, "Pagos", p["_fila"], {"Autorizó excepción": f"{usuario} · sin depósito: {motivo.strip()}"})
+                refrescar(); st.rerun()
+    elif metodo in calculos.TARJETA:
+        neto = st.number_input("Neto que depositó Clip (de la cuenta Clip)", min_value=0.0, step=10.0,
+                               value=float(g.numero(p.get("Neto Clip")) or calculos.neto_clip(monto)), key=f"neto_{pid}")
+        if c1.button("Confirmar con Clip", key=f"ok_{pid}", width="stretch"):
+            gg.cambiar_estado(SHEET_ID, p["_fila"], g.CONFIRMADO, usuario)
+            gg.actualizar(SHEET_ID, "Pagos", p["_fila"], {"Neto Clip": round(neto, 2)})
+            refrescar(); st.rerun()
+    elif c1.button("Confirmar", key=f"ok_{pid}", width="stretch"):
+        gg.cambiar_estado(SHEET_ID, p["_fila"], g.CONFIRMADO, usuario); refrescar(); st.rerun()
+    if c2.button("Rechazar", key=f"no_{pid}", width="stretch"):
+        gg.cambiar_estado(SHEET_ID, p["_fila"], g.RECHAZADO, usuario); refrescar(); st.rerun()
 
 
 def lista_aprobacion(e: dict, usuario: str) -> None:
@@ -1661,6 +1976,13 @@ def ficha(event_id: str, usuario: str) -> None:
 
         seccion_almacen_servicio(s)
     with t2:
+        if s.continuacion:
+            principal = principal_de(s)
+            st.info(_fechas_visible("Este evento es un día más de otro servicio ('día 2'): no tiene precio propio. "
+                                    + (f"Los pagos se registran en la ficha del {fecha_servicio(principal):%d/%m}."
+                                       if principal else "No encontré el primer día: revisa el título en el calendario.")))
+            if principal and st.button("Abrir la ficha del primer día", key=f"pri_{s.event_id}"):
+                ir(ver=principal.event_id)
         st.markdown(_fechas_visible(f"**Precio sin IVA:** {pm(s.base)}  \n<small>{md(s.base_fuente)}</small>"), unsafe_allow_html=True)
         if ec["extras"] or ec["extras_por_aprobar"]:
             st.markdown(_fechas_visible(f"Extras aprobados: {pm(ec['extras'])}" +
@@ -1676,23 +1998,8 @@ def ficha(event_id: str, usuario: str) -> None:
             a, b = st.columns(2)
             a.metric("Falta en efectivo", pesos(ec["efectivo"]))
             b.metric("Falta con transferencia", pesos(ec["transferencia"]))
-            with st.expander("💵 Registrar pago recibido"):
-                metodo = st.radio("Método", METODOS, horizontal=True, key=f"m_{s.event_id}")
-                sugerido = ec["efectivo"] if metodo == "Efectivo" else ec["transferencia"]
-                with st.form(f"f_{s.event_id}", clear_on_submit=True):
-                    monto = st.number_input("Monto", min_value=0.0, value=float(sugerido), step=100.0)
-                    ref = st.text_input("Referencia / folio (opcional)")
-                    if st.form_submit_button("Registrar", width="stretch"):
-                        if monto <= 0:
-                            st.error(_fechas_visible("El monto debe ser mayor a cero."))
-                        elif pago_repetido(s, monto, metodo):
-                            st.error(_fechas_visible("Ya hay un pago igual registrado hace unos minutos."))
-                        else:
-                            google().agregar_pago(SHEET_ID, fecha_servicio=fecha_servicio(s).isoformat(),
-                                                  event_id=s.event_id, cliente=s.cliente, monto=monto, metodo=metodo,
-                                                  referencia=ref, registro=usuario, estado=g.CONFIRMADO,
-                                                  anticipo=anticipo_para_pago(s))
-                            refrescar(); st.rerun()
+            with st.expander("💵 Registrar pago recibido", expanded=bool(st.session_state.get(f"cand_of_{s.event_id}"))):
+                formulario_pago_oficina(s, usuario, f"of_{s.event_id}")
         elif ec["liquidado"]:
             st.success(_fechas_visible("✅ Liquidado"))
         for e in [x for x in g.de_evento(tabla("Extras servicio"), s.event_id) if x.get("Estado") == "Por aprobar"]:
@@ -1771,17 +2078,17 @@ def depositos_sin_identificar(usuario: str) -> None:
                               format_func=lambda e: ("⭐ " if e in sugeridos else "") +
                               f"{fecha_servicio(todos[e]):%d/%m} · {todos[e].cliente} · falta "
                               f"{pesos(calculos.cobrar(cuenta(todos[e])['pendiente'] or 0, 'Transferencia'))}")
-            if opciones and b.button("Es de este", key=f"dep_ok_{mid}", width="stretch"):
+            if opciones:
                 s = todos[eid]
-                pid = google().agregar_pago(
-                    SHEET_ID, fecha_servicio=fecha_servicio(s).isoformat(), event_id=s.event_id, cliente=s.cliente,
-                    monto=monto, metodo="Transferencia", referencia=str(m.get("Clave de rastreo", "")),
-                    registro=usuario, estado=g.CONFIRMADO,
-                    notas=f"Depósito BanBajío {m.get('Fecha')} de {m.get(conciliacion.COL_CONTRA, '')}",
-                    anticipo=anticipo_para_pago(s))
-                google().actualizar(SHEET_ID, conciliacion.HOJA_MOV, m["_fila"], {
-                    conciliacion.COL_CLIENTE: f"{s.cliente} · {fecha_servicio(s)} · pago {pid}", "Estado": "Conciliado"})
-                refrescar(); st.rerun()
+                guardar = guardar_oficina(s, usuario)
+                extra = {"deposito": m, "notas": f"Depósito BanBajío {m.get('Fecha')} de {m.get(conciliacion.COL_CONTRA, '')}"}
+                if b.button("Es de este", key=f"dep_ok_{mid}", width="stretch"):
+                    if intentar_pago(f"dep_{mid}", s, monto, "Transferencia", lambda *a: guardar(*a), extra) != "pendiente":
+                        refrescar(); st.rerun()
+                panel_candado(f"dep_{mid}", usuario, lambda *a: guardar(*a))
+                mismos = [x for x in servs if cobranza.clave_cliente(x.cliente or "") == cobranza.clave_cliente(s.cliente or "")]
+                if len(mismos) > 1 and st.toggle("Este depósito paga varios servicios de este cliente", key=f"dep_rep_{mid}"):
+                    repartir_pago(sorted(mismos, key=fecha_servicio), usuario, f"deprep_{mid}", deposito=m)
             if st.button("No es de un cliente", key=f"dep_no_{mid}"):
                 google().actualizar(SHEET_ID, conciliacion.HOJA_MOV, m["_fila"],
                                     {"Estado": conciliacion.NO_ES_COBRO, "Notas": f"Marcado por {usuario}"})
@@ -1861,6 +2168,9 @@ def mostrar_anticipos_futuros() -> None:
 
 
 def vista_cobranza(usuario: str) -> None:
+    aviso_rep = st.session_state.pop("aviso_rep", None)
+    if aviso_rep:
+        st.success(_fechas_visible(aviso_rep))
     st.subheader("💰 Cobranza")
     meses = []
     d = hoy().replace(day=1)
@@ -1926,20 +2236,15 @@ def vista_cobranza(usuario: str) -> None:
                              f"{pesos(calculos.cobrar(c['saldo'], 'Transferencia'))} (IVA incluido) de su servicio. "
                              f"¿Nos podría ayudar a confirmar su pago? ¡Muchas gracias!")
                     st.link_button("Recordar pago por WhatsApp", wa(c["telefono"], texto))
-            with st.form(f"cobro_{i}"):
+            por_id = {x.event_id: x for x in servicios}
+            ids = [sv["event_id"] for sv in c["servicios"] if sv["event_id"] in por_id]
+            if ids:
                 st.markdown(_fechas_visible("**Registrar un cobro que ya entró** (banco, WhatsApp, efectivo en oficina)"))
-                opciones = {sv["event_id"]: f"{sv['fecha']} · {sv['tipo']}" for sv in c["servicios"]}
-                eid = st.selectbox("Servicio", list(opciones), format_func=_fechas_etiqueta(opciones.get))
-                f1, f2 = st.columns(2)
-                monto = f1.number_input("Monto recibido", min_value=0.0, step=50.0)
-                metodo = f2.selectbox("Método", METODOS, index=1)
-                ref = st.text_input("Referencia / dónde lo viste")
-                if st.form_submit_button("Guardar cobro", width="stretch") and monto > 0:
-                    fecha = next(sv["fecha"] for sv in c["servicios"] if sv["event_id"] == eid)
-                    google().agregar_pago(SHEET_ID, fecha_servicio=fecha, event_id=eid, cliente=c["cliente"],
-                                          monto=monto, metodo=metodo, referencia=ref, registro=usuario,
-                                          estado=g.CONFIRMADO, notas="Registrado desde Cobranza")
-                    refrescar(); st.rerun()
+                nombres = {sv["event_id"]: f"{sv['fecha']} · {sv['tipo']}" for sv in c["servicios"]}
+                eid = st.selectbox("Servicio", ids, key=f"cb_s_{i}", format_func=_fechas_etiqueta(nombres.get))
+                formulario_pago_oficina(por_id[eid], usuario, f"cb_{i}_{eid}")
+                if len(ids) > 1 and st.toggle("Repartir un pago entre varios servicios", key=f"rep_t_{i}"):
+                    repartir_pago([por_id[e] for e in ids], usuario, f"rep_{i}")
 
 
 # =================================================================== campanita 🔔
@@ -2941,6 +3246,396 @@ def vista_gastos_personal(qp) -> None:
                 agregar_ticket_despues(x, "per")
 
 
+# =================================================================== ASISTENCIA (reemplaza FiscoClic)
+
+def pedir_ubicacion() -> None:
+    """Pide la ubicación al teléfono y recarga la página con lat/lon/acc/t en el link (o geo=errN)."""
+    js = ("(function(){function go(o){const u=new URL(window.location.href);"
+          "['lat','lon','acc','t','geo'].forEach(function(k){u.searchParams.delete(k);});"
+          "for(const k in o){u.searchParams.set(k,o[k]);}window.location.replace(u.toString());}"
+          "if(!navigator.geolocation){go({geo:'no'});return;}"
+          "navigator.geolocation.getCurrentPosition(function(p){go({lat:p.coords.latitude.toFixed(6),"
+          "lon:p.coords.longitude.toFixed(6),acc:Math.round(p.coords.accuracy),t:Date.now()});},"
+          "function(e){go({geo:'err'+e.code});},{enableHighAccuracy:true,timeout:20000,maximumAge:0});})();")
+    st.html("<script>" + js + "</script>", unsafe_allow_javascript=True)
+
+
+GEO_ERROR = {
+    "err1": "No diste permiso de ubicación. Cuando el teléfono pregunte, elige **Permitir**. Si ya dijiste que no: "
+            "en iPhone ve a Ajustes → Privacidad → Localización y actívala para el navegador; en Android toca el "
+            "candado junto a la dirección de la página → Permisos → Ubicación → Permitir.",
+    "err2": "El teléfono no pudo saber dónde estás. Prende la ubicación (GPS) y vuelve a intentar.",
+    "err3": "Tardó mucho en encontrar tu ubicación. Sal a un lugar abierto o junto a una ventana y vuelve a intentar.",
+    "no": "Este navegador no da la ubicación. Abre el link en Chrome o Safari.",
+}
+LIMPIAR_GEO = dict(lat=None, lon=None, acc=None, t=None, geo=None)
+
+
+def config_app() -> list[dict]:
+    return tabla(asistencia.HOJA_CONFIG)
+
+
+def guardar_config(clave: str, valor, usuario: str) -> None:
+    gg = google()
+    previo = next((c for c in config_app() if str(c.get("Clave")) == clave), None)
+    datos = {"Valor": valor, "Actualizó": usuario, "Fecha": ahora_iso()}
+    if previo:
+        gg.actualizar(SHEET_ID, asistencia.HOJA_CONFIG, previo["_fila"], datos)
+    else:
+        gg.agregar(SHEET_ID, asistencia.HOJA_CONFIG, {"Clave": clave, **datos})
+
+
+def seccion_solicitudes(persona: str) -> None:
+    """En el link personal: pedir vacaciones o permiso y ver cómo van sus solicitudes."""
+    aviso = st.session_state.pop("aviso_solicitud", None)
+    if aviso:
+        st.success(_fechas_visible(aviso))
+    mias = asistencia.solicitudes_de(tabla(asistencia.HOJA_SOLICITUDES), persona)
+    with st.expander("🏖️ Pedir vacaciones o permiso"):
+        with st.form(f"solicitud_{st.session_state.get('n_solicitud', 0)}"):
+            tipo = st.radio("¿Qué necesitas?", asistencia.TIPOS_SOLICITUD, horizontal=True,
+                            help="Vacaciones se pagan. Permiso es sin sueldo.")
+            h = hoy()
+            c1, c2 = st.columns(2)
+            desde = c1.date_input("Desde", value=h + timedelta(days=1), min_value=h, format="DD/MM/YYYY")
+            hasta = c2.date_input("Hasta", value=h + timedelta(days=1), min_value=h, format="DD/MM/YYYY")
+            motivo = st.text_area("Motivo", max_chars=300, placeholder="Ej. cita médica, asunto familiar…")
+            if st.form_submit_button("Enviar solicitud", type="primary", width="stretch"):
+                dias = asistencia.dias_habiles(desde, hasta)
+                if hasta < desde:
+                    st.error(_fechas_visible("La fecha 'Hasta' no puede ser antes de 'Desde'."))
+                elif not dias:
+                    st.error(_fechas_visible("Esas fechas son sábado o domingo; no se trabaja."))
+                elif tipo == "Permiso" and not motivo.strip():
+                    st.error(_fechas_visible("Escribe el motivo del permiso."))
+                else:
+                    datos = asistencia.nueva_solicitud(persona, tipo, desde, hasta, motivo)
+                    sid = google().agregar(SHEET_ID, asistencia.HOJA_SOLICITUDES, datos)
+                    try:
+                        google().enviar_correo(
+                            NOTIFICAR_A, f"🏖️ {persona} pide {tipo.lower()} ({len(dias)} día{'s' * (len(dias) != 1)})",
+                            f"{persona} pidió {tipo.lower()}.\n\nDel {desde:%d/%m/%Y} al {hasta:%d/%m/%Y} "
+                            f"({len(dias)} día{'s' * (len(dias) != 1)} hábil{'es' * (len(dias) != 1)})\n"
+                            f"Motivo: {motivo.strip() or '—'}\nFolio: {sid}\n\n"
+                            f"Apruébala o recházala en la app, pantalla Asistencia: {APP_URL}\n")
+                    except Exception:
+                        pass
+                    refrescar()
+                    st.session_state["n_solicitud"] = st.session_state.get("n_solicitud", 0) + 1   # limpia el formulario
+                    st.session_state["aviso_solicitud"] = (f"Solicitud enviada: {tipo.lower()} del {desde:%d/%m} al "
+                                                           f"{hasta:%d/%m}. Te avisamos cuando la revise la oficina.")
+                    st.rerun()
+        if mias:
+            st.caption(_fechas_visible("Tus solicitudes:"))
+            for x in mias[:6]:
+                icono = {"Aprobada": "✅", "Rechazada": "❌"}.get(x.get("Estado"), "⏳")
+                nota = f" · {x.get('Nota oficina')}" if x.get("Nota oficina") else ""
+                st.caption(_fechas_visible(f"{icono} {x.get('Tipo')} {x.get('Desde')} a {x.get('Hasta')} · "
+                                           f"{x.get('Estado')}{nota}"))
+
+
+def vista_checador(qp) -> None:
+    st.image("logo.png", width=170)
+    persona = enlaces.persona_de_codigo_asistencia(LINK_SECRET, qp.get("a", ""), personal())
+    if not persona:
+        st.error(_fechas_visible("Este link no es válido. Pide uno nuevo a la oficina."))
+        st.stop()
+    ahora = datetime.now(TZ)
+    st.title("Checador")
+    st.markdown(_fechas_visible(md(f"**{persona}** · {DIAS[ahora.weekday()]} {ahora:%d/%m} · {ahora:%H:%M}")))
+    aviso = st.session_state.pop("aviso_checada", None)
+    if aviso:
+        st.success(_fechas_visible(aviso))
+
+    regs = tabla(asistencia.HOJA)
+    de_hoy = [r for r in regs if r.get("Persona") == persona and str(r.get("Fecha")) == ahora.date().isoformat()
+              and r.get("Origen") == "Link"]
+    for r in de_hoy:
+        st.caption(_fechas_visible(f"{'🟢' if r.get('Tipo') == asistencia.ENTRADA else '🔴'} {r.get('Tipo')} "
+                                   f"{r.get('Hora')}" + (" · lejos de la bodega, la oficina lo revisa"
+                                                         if r.get("Válida") == "Revisar" else "")))
+
+    seccion_solicitudes(persona)
+
+    if qp.get("listo") == "1":
+        if st.button("Checar otra vez", width="stretch"):
+            ir(listo=None, **LIMPIAR_GEO)
+        st.stop()
+
+    geo = qp.get("geo")
+    if geo:
+        st.error(_fechas_visible(GEO_ERROR.get(geo, "No se pudo obtener tu ubicación.")))
+        if st.button("🔄 Intentar de nuevo", type="primary", width="stretch"):
+            ir(**LIMPIAR_GEO)
+        st.stop()
+    ub = asistencia.ubicacion_vigente(qp.get("lat"), qp.get("lon"), qp.get("t"), ahora.timestamp())
+    if not ub:
+        st.info(_fechas_visible("📍 Buscando tu ubicación… acepta cuando el teléfono te lo pida."))
+        pedir_ubicacion()
+        st.stop()
+
+    lat, lon = ub
+    precision = asistencia.numero(qp.get("acc"))
+    bodega = asistencia.bodega_de(config_app())
+    texto = f"📍 Ubicación lista" + (f" (±{precision:.0f} m)" if precision is not None else "")
+    if bodega:
+        texto += f" · estás a {asistencia.distancia_m(lat, lon, *bodega):,.0f} m de la bodega"
+    st.caption(_fechas_visible(texto))
+
+    ent = asistencia.ya_checo(regs, persona, ahora.date(), asistencia.ENTRADA)
+
+    def checar(tipo: str) -> None:
+        datos = asistencia.registro_checada(persona, tipo, datetime.now(TZ), lat, lon, precision, bodega)
+        google().agregar(SHEET_ID, asistencia.HOJA, datos)
+        refrescar()
+        extra = " (lejos de la bodega: la oficina lo revisa)" if datos["Válida"] == "Revisar" else ""
+        st.session_state["aviso_checada"] = f"✅ {tipo} registrada a las {datos['Hora']}{extra}"
+        ir(listo="1", **LIMPIAR_GEO)
+
+    c1, c2 = st.columns(2)
+    if c1.button("🟢 Entrada", type="primary", width="stretch", disabled=bool(ent)):
+        checar(asistencia.ENTRADA)
+    if ent:
+        c1.caption(_fechas_visible(f"Ya checaste entrada a las {ent.get('Hora')}"))
+    if c2.button("🔴 Salida", width="stretch"):
+        checar(asistencia.SALIDA)
+    st.caption(_fechas_visible("Entrada: al llegar a la bodega. Salida: al terminar tu último servicio, donde estés."))
+
+
+def vista_asistencia(usuario: str) -> None:
+    qp = st.query_params
+    st.title("🕒 Asistencia")
+    h = hoy()
+    try:
+        vie = asistencia.viernes_de(date.fromisoformat(qp.get("sem_a", "")))
+    except ValueError:
+        vie = asistencia.viernes_de(h)
+    a, b, c = st.columns([1, 3, 1])
+    if a.button("← Semana anterior", width="stretch"):
+        ir(sem_a=(vie - timedelta(days=7)).isoformat())
+    b.markdown(_fechas_visible(f"**Semana de pago:** viernes {vie:%d/%m} a jueves {vie + timedelta(days=6):%d/%m}"))
+    if c.button("Semana siguiente →", width="stretch", disabled=vie >= asistencia.viernes_de(h)):
+        ir(sem_a=(vie + timedelta(days=7)).isoformat())
+
+    personas = personal()
+    regs = tabla(asistencia.HOJA)
+    if vie == asistencia.viernes_de(h):
+        st.info(_fechas_visible(md(asistencia.texto_resumen(regs, personas, h, h)).replace("\n", "  \n")))
+
+    semana = asistencia.tabla_semana(regs, personas, vie, h)
+    fechas_con_algo = {str(r.get("Fecha")) for r in regs}
+    dias = [d for d in asistencia.dias_semana(vie) if asistencia.es_laboral(d) or d.isoformat() in fechas_con_algo]
+    filas = []
+    for x in semana:
+        f = {"Persona": x["persona"]}
+        for d in dias:
+            e = x["dias"][d]
+            celda = asistencia.ICONO.get(e["estado"], e["estado"])
+            if e.get("entrada") or e.get("salida"):
+                celda += f" {e.get('entrada') or '—'}–{e.get('salida') or '—'}"
+            elif e["estado"] and e["estado"] not in (asistencia.FALTA, asistencia.PENDIENTE):
+                celda += f" {e['estado']}"
+            f[f"{DIAS[d.weekday()]} {d.day}"] = celda
+        f["Días"] = x["trabajados"]
+        f["Faltas"] = x["faltas"]
+        filas.append(f)
+    st.dataframe(filas, hide_index=True, width="stretch")
+    st.caption(_fechas_visible("✅ vino · ❌ faltó · 🟡 sin salida · ⚠️ entrada lejos de la bodega · · aún no checa · "
+                               "🏖️ vacaciones · 🩺 incapacidad · 📝 permiso · 💤 descanso. "
+                               "Los días cuentan ✅ y 🟡; ⚠️ cuenta cuando lo aceptas."))
+
+    pendientes = asistencia.solicitudes_de(tabla(asistencia.HOJA_SOLICITUDES), estado=asistencia.PENDIENTE_SOL)
+    if pendientes:
+        st.subheader(f"📨 Solicitudes por aprobar ({len(pendientes)})")
+        for x in pendientes:
+            a, b, c = st.columns([4, 1, 1])
+            a.markdown(_fechas_visible(md(
+                f"**{x.get('Persona')}** · {x.get('Tipo')} del {x.get('Desde')} al {x.get('Hasta')} "
+                f"({x.get('Días')} día{'s' if str(x.get('Días')) != '1' else ''}) · {x.get('Motivo') or 'sin motivo'}")))
+            if b.button("Aprobar", key=f"apr_{x.get('ID')}", type="primary"):
+                gg = google()
+                for m in asistencia.marcas_de_solicitud(x, usuario):
+                    gg.agregar(SHEET_ID, asistencia.HOJA, m)
+                gg.actualizar(SHEET_ID, asistencia.HOJA_SOLICITUDES, x["_fila"],
+                              {"Estado": asistencia.APROBADA, "Resolvió": usuario, "Fecha resolución": ahora_iso()})
+                refrescar(); st.rerun()
+            if c.button("Rechazar", key=f"rech_{x.get('ID')}"):
+                st.session_state["rechazando"] = x.get("ID")
+            if st.session_state.get("rechazando") == x.get("ID"):
+                nota = st.text_input("Motivo del rechazo (lo ve el trabajador)", key=f"nota_{x.get('ID')}")
+                if st.button("Confirmar rechazo", key=f"crech_{x.get('ID')}"):
+                    google().actualizar(SHEET_ID, asistencia.HOJA_SOLICITUDES, x["_fila"],
+                                        {"Estado": asistencia.RECHAZADA, "Resolvió": usuario,
+                                         "Fecha resolución": ahora_iso(), "Nota oficina": nota.strip()})
+                    st.session_state.pop("rechazando", None)
+                    refrescar(); st.rerun()
+
+    # por revisar: entrada lejos de la bodega o sin salida (no cuentan para la nómina hasta que los aceptes)
+    por_revisar = [(x["persona"], d, e) for x in semana for d, e in x["dias"].items()
+                   if e["estado"] in (asistencia.REVISAR, asistencia.SIN_SALIDA)]
+    if por_revisar:
+        st.subheader("⚠️ Por revisar")
+        st.caption(_fechas_visible("No se pasan a la nómina hasta que los aceptes."))
+        for p, d, e in por_revisar:
+            a, b, c = st.columns([4, 1, 1])
+            if e["estado"] == asistencia.REVISAR:
+                r = asistencia.ya_checo(regs, p, d, asistencia.ENTRADA) or {}
+                mapa = f"https://maps.google.com/?q={r.get('Lat')},{r.get('Lon')}"
+                motivo = f"entrada {e.get('entrada')} a {e.get('dist')} m de la bodega · [ver en mapa]({mapa})"
+            else:
+                motivo = f"entrada {e.get('entrada')}, no checó salida"
+            a.markdown(_fechas_visible(md(f"**{p}** · {DIAS[d.weekday()]} {d:%d/%m} · {motivo}")))
+            if b.button("Aceptar", key=f"ok_{p}_{d}"):
+                google().agregar(SHEET_ID, asistencia.HOJA, asistencia.registro_manual(
+                    p, d, "Vino", usuario, f"Aceptado: {e['estado'].lower()}"))
+                refrescar(); st.rerun()
+            if c.button("Falta", key=f"no_{p}_{d}"):
+                google().agregar(SHEET_ID, asistencia.HOJA, asistencia.registro_manual(
+                    p, d, "Falta", usuario, f"No aceptado: {e['estado'].lower()}"))
+                refrescar(); st.rerun()
+
+    with st.expander("✍️ Marcar a mano (falta, vacaciones, permiso…)"):
+        with st.form("marca_asistencia", clear_on_submit=True):
+            p = st.selectbox("Persona", [asistencia.TODOS] + personas,
+                             help="(Todos) sirve para días festivos o de descanso para todo el personal.")
+            d = st.selectbox("Día", asistencia.dias_semana(vie),
+                             format_func=lambda x: f"{DIAS[x.weekday()]} {x:%d/%m}",
+                             index=min(max((h - vie).days, 0), 6))
+            m = st.selectbox("Marca", asistencia.MANUALES + [asistencia.BORRAR],
+                             help="'Quitar marca' borra lo que se marcó a mano ese día y vuelve a contar las checadas.")
+            nota = st.text_input("Nota (opcional)")
+            pago = st.number_input("Pago del día (solo incapacidad)", min_value=0.0, step=50.0,
+                                   help="Lo que corresponde pagar ese día de incapacidad. Vacaciones se pagan con el "
+                                        "sueldo normal; falta, permiso y descanso van sin sueldo.")
+            if st.form_submit_button("Guardar", type="primary"):
+                for quien in (personas if p == asistencia.TODOS else [p]):
+                    google().agregar(SHEET_ID, asistencia.HOJA, asistencia.registro_manual(
+                        quien, d, m, usuario, nota, pago if m == "Incapacidad" else None))
+                refrescar()
+                st.rerun()
+
+    with st.expander("📋 Detalle de checadas de la semana"):
+        dias_iso = {d.isoformat() for d in asistencia.dias_semana(vie)}
+        detalle = [{k: str(r.get(k, "")) for k in ("Fecha", "Hora", "Persona", "Tipo", "Distancia bodega (m)", "Válida",
+                                              "Origen", "Notas", "Registró")}
+                   for r in regs if str(r.get("Fecha")) in dias_iso]
+        if detalle:
+            st.dataframe(_fechas_visible(detalle), hide_index=True, width="stretch")
+        else:
+            st.caption("Sin checadas esta semana.")
+
+    if es_duena(usuario):
+        with st.expander("💼 Pasar los días a Nomina 2026"):
+            st.caption(_fechas_visible(
+                "Pone el sueldo del día (el que les has pagado las últimas semanas) en cada día que vino o tuvo "
+                "vacaciones; incapacidad con el monto que pusiste; falta, permiso, descanso y lo que está por "
+                "revisar quedan vacíos. Sábado y domingo: N/A, o el sueldo para quien cobra los 7 días. "
+                "Solo escribe días ya pasados (y hoy si ya checó salida). Primero te enseña qué va a cambiar."))
+            clave = f"plan_nom_{vie.isoformat()}"
+            if st.button("Revisar qué se va a escribir"):
+                with st.spinner("Leyendo Nomina 2026…"):
+                    gg = google()
+                    plan, pestana = None, ""
+                    for pest in asistencia.pestanas_para(vie):
+                        try:
+                            filas = gg.valores(NOMINA_SHEET_ID, f"'{pest}'!A1:EZ80")
+                        except Exception:
+                            continue
+                        mes_ant = asistencia.MESES_NOMINA[(asistencia.MESES_NOMINA.index(pest) - 1) % 12]
+                        try:
+                            filas_ant = gg.valores(NOMINA_SHEET_ID, f"'{mes_ant}'!A1:EZ80")
+                        except Exception:
+                            filas_ant = None
+                        plan = asistencia.plan_nomina(filas, vie, regs, personas, h, filas_ant)
+                        pestana = pest
+                        if not plan["error"]:
+                            break
+                    st.session_state[clave] = (plan, pestana)
+            plan, pestana = st.session_state.get(clave, (None, ""))
+            if plan:
+                if plan["error"]:
+                    st.error(_fechas_visible(plan["error"] + " Revisa que la semana ya esté armada en Nomina 2026."))
+                else:
+                    st.markdown(_fechas_visible(f"Pestaña **{pestana}**"))
+                    st.dataframe([{"Persona": r["persona"], "Sueldo del día": pesos(r["sueldo"]),
+                                   "Días pagados (lun–vie)": r["dias"], "Suma días": pesos(r["total"])}
+                                  for r in plan["resumen"]], hide_index=True, width="stretch")
+                    for a in plan["avisos"]:
+                        st.warning(_fechas_visible(md(a)))
+                    cambios = plan["celdas"]
+                    if not cambios:
+                        st.success(_fechas_visible("No hay nada que cambiar: Nomina 2026 ya coincide."))
+                    else:
+                        st.dataframe(_fechas_visible([{
+                            "Persona": c["persona"], "Día": f"{DIAS[c['dia'].weekday()]} {c['dia']:%d/%m}",
+                            "Ahora": c["actual"] or "(vacío)",
+                            "Queda": pesos(c["valor"]) if isinstance(c["valor"], (int, float)) else (c["valor"] or "(vacío)"),
+                            "Por qué": c["motivo"]} for c in cambios]), hide_index=True, width="stretch")
+                        if any(c["actual"] for c in cambios):
+                            st.warning(_fechas_visible("Ojo: algunas celdas ya tenían algo y se van a reemplazar "
+                                                       "(columna 'Ahora')."))
+                        if st.button(f"✍️ Escribir {len(cambios)} celdas en Nomina 2026", type="primary"):
+                            google().escribir_celdas(NOMINA_SHEET_ID, [
+                                (f"'{pestana}'!{g._letra(c['col'])}{c['fila'] + 1}", c["valor"]) for c in cambios])
+                            st.session_state.pop(clave, None)
+                            st.success(_fechas_visible(f"Listo: {len(cambios)} celdas escritas en {pestana}."))
+
+        with st.expander("📍 Ubicación de la bodega"):
+            bodega = asistencia.bodega_de(config_app())
+            if bodega:
+                st.markdown(_fechas_visible(f"Guardada: {bodega[0]:.6f}, {bodega[1]:.6f} · "
+                                            f"[ver en mapa](https://maps.google.com/?q={bodega[0]},{bodega[1]}) · "
+                                            f"la entrada cuenta si está a menos de {asistencia.RADIO_M} m"))
+            else:
+                st.warning(_fechas_visible("Falta guardar la ubicación de la bodega. Sin ella las entradas quedan "
+                                           "como 'Sin bodega' y no se puede validar la distancia."))
+            ub = asistencia.ubicacion_vigente(qp.get("lat"), qp.get("lon"), qp.get("t"),
+                                              datetime.now(TZ).timestamp()) if qp.get("bod") else None
+            if qp.get("bod") and not ub and not qp.get("geo"):
+                st.info(_fechas_visible("📍 Buscando tu ubicación…"))
+                pedir_ubicacion()
+            elif qp.get("bod") and qp.get("geo"):
+                st.error(_fechas_visible(GEO_ERROR.get(qp.get("geo"), "No se pudo obtener la ubicación.")))
+            if ub:
+                st.markdown(_fechas_visible(f"Tu ubicación: {ub[0]:.6f}, {ub[1]:.6f} "
+                                            f"(±{asistencia.numero(qp.get('acc')) or 0:.0f} m)"))
+                if st.button("Guardar como ubicación de la bodega", type="primary"):
+                    guardar_config("Bodega lat", ub[0], usuario)
+                    guardar_config("Bodega lon", ub[1], usuario)
+                    refrescar()
+                    ir(bod=None, **LIMPIAR_GEO)
+            elif not qp.get("bod"):
+                if st.button("📍 Usar mi ubicación (estando en la bodega)"):
+                    ir(bod="1", **LIMPIAR_GEO)
+            coords = st.text_input("O pega las coordenadas de Google Maps", placeholder="19.4326, -99.1332")
+            if st.button("Guardar coordenadas") and coords:
+                partes = [asistencia.numero(x) for x in coords.split(",")]
+                if len(partes) == 2 and None not in partes:
+                    guardar_config("Bodega lat", partes[0], usuario)
+                    guardar_config("Bodega lon", partes[1], usuario)
+                    refrescar()
+                    st.rerun()
+                else:
+                    st.error(_fechas_visible("Escríbelas así: 19.4326, -99.1332"))
+
+    with st.expander("🔗 Links para checar (mándalos por WhatsApp)"):
+        st.caption(_fechas_visible("Cada persona tiene su propio link (no vence). Que lo guarden en su teléfono. Si "
+                                   "alguien se va, márcalo como inactivo en la pestaña Personal y su link deja de "
+                                   "funcionar."))
+        tels = telefonos_personal()
+        for nombre in personas:
+            link = enlaces.crear_link_asistencia(APP_URL, LINK_SECRET, nombre)
+            a, b = st.columns([3, 1])
+            a.markdown(md(f"**{nombre}**"))
+            texto = (f"Hola {nombre.split()[0]} 👋 Desde hoy checas tu entrada y salida con este link (ya no en "
+                     f"FiscoClic). Guárdalo. Entrada: al llegar a la bodega. Salida: al terminar tu último "
+                     f"servicio. El teléfono te va a pedir tu ubicación, dale Permitir: {link}")
+            if nombre in tels:
+                b.link_button("WhatsApp", wa(tels[nombre], texto))
+            else:
+                b.caption("sin teléfono")
+
+
 def actualizar_reporte() -> None:
     gg = google()
     lunes = hoy() - timedelta(days=hoy().weekday() + 7)       # semana pasada
@@ -2959,5 +3654,7 @@ elif "g" in qp:
     vista_gastos_personal(qp)
 elif "c" in qp:
     vista_comprobante(qp)
+elif "a" in qp:
+    vista_checador(qp)
 else:
     vista_oficina()

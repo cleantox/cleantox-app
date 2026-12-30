@@ -86,6 +86,22 @@ def main(modo: str) -> None:
             print("Pagos conciliados con BanBajío:", conciliacion.conciliar(gg, sheet, ventana, hoy))
         except Exception as e:                       # la conciliación nunca debe tumbar las alertas
             print("Conciliación falló:", type(e).__name__)
+        try:                                         # transferencias sin depósito después de 2 días hábiles
+            import candados
+            atrasadas = [p for p in candados.transferencias_atrasadas(gg.leer_pagos(sheet), hoy)
+                         if (p.get("ID"), "transferencia sin depósito") not in enviadas]
+            for p in atrasadas:
+                gg.enviar_correo(["contacto@cleantox.mx"], f"🏦 Transferencia sin depósito – {p.get('Cliente', '')}",
+                                 f"La transferencia de ${p['Monto']:,.2f} de {p.get('Cliente', '')} (servicio "
+                                 f"{p.get('Fecha servicio', '')}, registró {p.get('Registró', '')}, folio {p.get('ID')}) "
+                                 f"lleva 2 días hábiles sin aparecer en BanBajío. No cuenta como cobrada.\n\n"
+                                 f"Pide el comprobante al cliente. App: {c.get('APP_URL', '')}\n")
+                gg.agregar(sheet, "Alertas enviadas", {"Event ID": p.get("ID"), "Tipo": "transferencia sin depósito",
+                                                       "Fecha": ahora.strftime("%Y-%m-%d %H:%M")})
+            if atrasadas:
+                print("Avisos de transferencia sin depósito:", len(atrasadas))
+        except Exception as e:
+            print("Aviso de transferencias falló:", type(e).__name__)
         if ahora.minute < 15:                        # una vez por hora
             try:
                 print("Renglones de nómina:", nomina.actualizar(gg, c.get("NOMINA_SHEET_ID", NOMINA_ID), sheet))

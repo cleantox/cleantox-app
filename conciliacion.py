@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 
 HOJA_MOV = "Movimientos"
 QUIEN = "BanBajío automático"
-METODOS_BANCO = {"Transferencia", "Terminal"}
+METODOS_BANCO = {"Transferencia"}          # Clip/Terminal se concilia aparte (depósitos de PAYCLIP con netos)
 ESPERA = timedelta(hours=48)
 
 COL_CONTRA = "Contraparte (quién paga / a quién se paga)"
@@ -71,7 +71,7 @@ def _fecha_pago(p: dict) -> date | None:
 
 def pagos_banco_pendientes(pagos: list[dict]) -> list[dict]:
     return [p for p in pagos if p.get("Método") in METODOS_BANCO
-            and p.get("Estado") not in ("Confirmado", "Rechazado") and _num(p.get("Monto")) > 0]
+            and p.get("Estado") not in ("Confirmado", "Rechazado", "Anticipo confirmado") and _num(p.get("Monto")) > 0]
 
 
 def emparejar(pagos: list[dict], movimientos: list[dict]) -> list[tuple[dict, dict]]:
@@ -139,6 +139,7 @@ def conciliar(gg, sheet_id: str, servicios: list | None = None, hoy: date | None
     if HOJA_MOV not in gg.pestanas(sheet_id):
         return 0
     n = _confirmar_reportados(gg, sheet_id)
+    n += conciliar_clip(gg, sheet_id)
     if servicios:
         n += aplicar_depositos(gg, sheet_id, servicios, hoy or date.today())
     return n
@@ -227,45 +228,113 @@ def aplicar_depositos(gg, sheet_id: str, servicios: list, hoy: date) -> int:
     def pagos_de(s):
         return [p for p in pagos if p.get("Event ID") == s.event_id and p.get("Estado") != "Rechazado"]
 
+    import candados
     ligados = {str(m.get(COL_CLIENTE, "")) for m in movs if "· anticipo" in str(m.get(COL_CLIENTE, ""))}
 
     def ant_ligado(s):
+        """El anticipo ya se confirmó: por ID del evento (renglón 'Anticipo confirmado' en Pagos) o, en los
+        viejos, por la etiqueta 'cliente · fecha · anticipo' del depósito."""
+        if candados.anticipo_ya_confirmado(s.event_id, pagos_de(s)):
+            return True
         if not _fecha_s(s):
             return False
         f = _fecha_s(s).isoformat()
         return any(x.startswith(f"{s.cliente} · {f} · anticipo") for x in ligados)
 
+    def ec_de(s):
+        return calculos.estado_cuenta(s, pagos_de(s), [e for e in extras if e.get("Event ID") == s.event_id])
+
     def pendiente_de(s):
-        ec = calculos.estado_cuenta(s, pagos_de(s), [e for e in extras if e.get("Event ID") == s.event_id])
+        ec = ec_de(s)
         return None if ec["nada_hoy"] else ec["pendiente"]
+
+    def es_ant(s, monto):
+        return (bool(s.anticipo) and abs(float(s.anticipo) - monto) <= 1 and not ant_ligado(s)
+                and not any(abs(_num(p.get("Monto")) - monto) <= 1 for p in pagos_de(s)))
 
     n = 0
     for m in depositos_libres(movs, hoy):
         monto = _num(m.get("Importe"))
         por_nombre, _ = candidatos(m, servicios, pendiente_de)
-        con_saldo = [s for s in por_nombre if (pendiente_de(s) or 0) > 0
-                     or es_el_anticipo(s, monto, pagos_de(s), ant_ligado(s))]
+        con_saldo = [s for s in por_nombre if (pendiente_de(s) or 0) > 0 or es_ant(s, monto)]
         if len(con_saldo) > 1:     # varios servicios del mismo cliente: el que cuadre con el monto
             exactos = [s for s in con_saldo if abs(calculos.cobrar(pendiente_de(s) or 0, "Transferencia") - monto) <= 1
-                       or es_el_anticipo(s, monto, pagos_de(s), ant_ligado(s))]
+                       or es_ant(s, monto)]
             con_saldo = exactos if len(exactos) == 1 else []
         if len(con_saldo) != 1:
             continue
         s = con_saldo[0]
         f = _fecha_s(s).isoformat()
-        if es_el_anticipo(s, monto, pagos_de(s), ant_ligado(s)):
-            etiqueta = f"{s.cliente} · {f} · anticipo (ya estaba en el calendario)"
+        r = candados.revisar(s, monto, "Transferencia", pagos_de(s), pagos, ec_de(s), hoy)
+        if ant_ligado(s) and abs(float(s.anticipo or 0) - monto) <= 1:
+            r = {**r, "anticipo": False, "bloqueo": r["bloqueo"] or "El anticipo ya estaba confirmado."}
+        if r["anticipo"]:
+            pid = gg.agregar_pago(sheet_id, fecha_servicio=f, event_id=s.event_id, cliente=s.cliente,
+                                  monto=monto, metodo="Transferencia", referencia=str(m.get("Clave de rastreo", "")),
+                                  registro=QUIEN, estado="Anticipo confirmado",
+                                  notas=f"Es el anticipo del calendario; no se suma. Depósito {m.get('Fecha')} de "
+                                        f"{m.get(COL_CONTRA, '')}")
+            pagos.append({"Event ID": s.event_id, "Monto": monto, "Método": "Transferencia",
+                          "Estado": "Anticipo confirmado", "ID": pid})
+            etiqueta = f"{s.cliente} · {f} · anticipo (ya estaba en el calendario) · {pid}"
             gg.actualizar(sheet_id, HOJA_MOV, m["_fila"], {COL_CLIENTE: etiqueta, "Estado": "Conciliado"})
             ligados.add(etiqueta)
             n += 1
+            continue
+        if r["bloqueo"] or r["avisos"]:
+            # no se guarda solo: se queda en "Depósitos sin identificar" para que la oficina decida
+            motivo = r["bloqueo"] or "mismo monto en otro servicio del cliente"
+            if f"Candado: {motivo}" not in str(m.get("Notas", "")):
+                gg.actualizar(sheet_id, HOJA_MOV, m["_fila"], {"Notas": f"Candado: {motivo} ({s.cliente} {f})"})
             continue
         pid = gg.agregar_pago(sheet_id, fecha_servicio=f, event_id=s.event_id, cliente=s.cliente,
                               monto=monto, metodo="Transferencia", referencia=str(m.get("Clave de rastreo", "")),
                               registro=QUIEN, estado="Confirmado",
                               notas=f"Depósito BanBajío {m.get('Fecha')} de {m.get(COL_CONTRA, '')}",
                               anticipo=0.0 if pagos_de(s) else float(s.anticipo or 0))
-        pagos.append({"Event ID": s.event_id, "Monto": monto, "Método": "Transferencia", "Estado": "Confirmado"})
+        pagos.append({"Event ID": s.event_id, "Monto": monto, "Método": "Transferencia", "Estado": "Confirmado",
+                      "ID": pid, "Cliente": s.cliente, "Fecha servicio": f})
         gg.actualizar(sheet_id, HOJA_MOV, m["_fila"], {
             COL_CLIENTE: f"{s.cliente} · {f} · pago {pid}", "Estado": "Conciliado"})
+        n += 1
+    return n
+
+
+# =============================================================================================
+# Clip: un depósito de PAYCLIP junta varios cobros con tarjeta y llega ya sin la comisión.
+
+def es_clip(m: dict) -> bool:
+    return "clip" in _txt(f"{m.get(COL_CONTRA, '')} {m.get('Concepto', '')}")
+
+
+def conciliar_clip(gg, sheet_id: str, dias: int = 5) -> int:
+    """Confirma pagos Clip pendientes cuando la suma de sus netos (±$1) da exactamente un depósito de PAYCLIP.
+    Si hay más de una combinación posible, no adivina: se queda para la oficina."""
+    import calculos
+    import candados
+    if HOJA_MOV not in gg.pestanas(sheet_id):
+        return 0
+    movs = gg.leer_tabla(sheet_id, HOJA_MOV)
+    pagos = gg.leer_pagos(sheet_id)
+    pend = [p for p in pagos if p.get("Método") in calculos.TARJETA and calculos.por_confirmar(p)]
+    n = 0
+    for m in movs:
+        if m.get("Tipo") != "Abono" or m.get("Estado") == "Conciliado" or str(m.get(COL_CLIENTE) or "").strip() \
+                or not es_clip(m):
+            continue
+        f = _fecha_mov(m.get("Fecha"))
+        if not f:
+            continue
+        ventana = [p for p in pend if _fecha_pago(p) and f - timedelta(days=dias) <= _fecha_pago(p) <= f]
+        sols = candados.combinaciones_clip(_num(m.get("Importe")), ventana)
+        if len(sols) != 1:
+            continue
+        ids = []
+        for p in sols[0]:
+            gg.cambiar_estado(sheet_id, p["_fila"], "Confirmado", QUIEN)
+            ids.append(str(p.get("ID")))
+            pend.remove(p)
+        gg.actualizar(sheet_id, HOJA_MOV, m["_fila"], {COL_CLIENTE: f"Clip · pagos {', '.join(ids)}",
+                                                      "Estado": "Conciliado"})
         n += 1
     return n

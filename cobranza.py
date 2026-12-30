@@ -60,8 +60,8 @@ def es_recoleccion(s) -> bool:
 
 def venta_de(s, extras: list[dict]) -> float | None:
     """Precio sin IVA que cuenta como venta de este evento (None = el calendario no trae precio)."""
-    if es_recoleccion(s) or es_cobranza(s):
-        return 0.0
+    if es_recoleccion(s) or es_cobranza(s) or getattr(s, "continuacion", False):
+        return 0.0                       # la continuación ("día 2") ya está en el precio del primer día
     extras_ok = sum(float(e.get("Importe sin IVA") or 0) for e in extras if e.get("Estado") == "Aprobado")
     if s.base is None:
         return round(extras_ok, 2) if extras_ok else None
@@ -73,7 +73,8 @@ def abonado_de(s, pagos: list[dict], externos: list[dict]) -> float:
     if s.anticipo:
         total += calculos.abono(s.anticipo, s.anticipo_metodo or "Transferencia")
     for p in pagos:
-        total += calculos.abono(float(p["Monto"]), p.get("Método", ""))
+        if calculos.cuenta_como_cobrado(p):
+            total += calculos.abono(float(p["Monto"]), p.get("Método", ""))
     for x in externos:
         total += _num(x.get("Abono sin IVA"))
     return round(total, 2)

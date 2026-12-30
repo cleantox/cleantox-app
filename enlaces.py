@@ -66,3 +66,22 @@ def persona_de_codigo(secreto: str, codigo: str, personas: list[str]) -> str | N
         if codigo and hmac.compare_digest(codigo_gastos(secreto, p), codigo):
             return p
     return None
+
+
+# ---------------- link personal para checar entrada y salida (asistencia). No vence:
+# deja de servir en cuanto la persona se marca como inactiva en la pestaña Personal.
+
+def codigo_asistencia(secreto: str, persona: str) -> str:
+    return _firma(secreto, "asistencia", persona.strip())[:16].replace("-", "x").replace("_", "y")
+
+
+def crear_link_asistencia(app_url: str, secreto: str, persona: str) -> str:
+    return f"{app_url.rstrip('/')}/?a={codigo_asistencia(secreto, persona)}"
+
+
+def persona_de_codigo_asistencia(secreto: str, codigo: str, personas: list[str]) -> str | None:
+    codigo = (codigo or "").strip()
+    for p in personas:
+        if codigo and hmac.compare_digest(codigo_asistencia(secreto, p), codigo):
+            return p
+    return None

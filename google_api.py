@@ -37,7 +37,9 @@ TABLAS = {
               "Estado", "Confirmó", "Fecha confirmación", "Notas",
               # columnas que usa la app (van ocultas al final)
               "ID", "Event ID", "Fecha registro", "Referencia", "Abono sin IVA", "IVA a declarar",
-              "IVA que se declara (práctica actual)"],
+              "IVA que se declara (práctica actual)",
+              # candados (29-dic-2026): Clip con dos montos, pagos repartidos y excepciones autorizadas
+              "Neto Clip", "Folio de grupo", "Autorizó excepción"],
     "Bitacora": ["ID", "Registrado", "Event ID", "Fecha servicio", "Cliente", "Evento", "Hora",
                  "Coordinadora", "Hora programada", "Notas"],
     "Extras servicio": ["ID", "Registrado", "Event ID", "Fecha servicio", "Cliente", "Concepto", "Cantidad",
@@ -61,6 +63,12 @@ TABLAS = {
     "Gastos": ["ID", "Registrado", "Fecha", "Registró", "Concepto", "Categoría", "Monto", "Método",
                "Camioneta", "Ticket", "Estado", "Aprobó", "Fecha aprobación", "Notas", "Factura", "Folio fiscal"],
     "Proveedores sin factura": ["Nombre", "Notas"],
+    # Asistencia del personal (reemplaza FiscoClic) y ajustes sueltos de la app
+    "Asistencia": ["ID", "Registrado", "Fecha", "Hora", "Persona", "Tipo", "Lat", "Lon", "Precisión (m)",
+                   "Distancia bodega (m)", "Válida", "Origen", "Notas", "Registró", "Pago del día"],
+    "Configuración": ["Clave", "Valor", "Actualizó", "Fecha"],
+    "Solicitudes": ["ID", "Registrado", "Persona", "Tipo", "Desde", "Hasta", "Días", "Motivo", "Estado",
+                    "Resolvió", "Fecha resolución", "Nota oficina"],
 }
 FACT_PENDIENTE = "Por facturar"
 FACT_HECHA = "Facturado"
@@ -71,6 +79,8 @@ GASTO_APROBADO = "Aprobado"
 GASTO_RECHAZADO = "Rechazado"
 REPORTADO = "Reportado por coordinadora"
 CONFIRMADO = "Confirmado"
+POR_CONFIRMAR = "Por confirmar"            # transferencia o Clip registrada en oficina sin depósito todavía
+ANTICIPO_CONFIRMADO = "Anticipo confirmado"
 RECHAZADO = "Rechazado"
 CARPETA = "application/vnd.google-apps.folder"
 
@@ -248,6 +258,13 @@ class Google:
         self.sheets.spreadsheets().values().batchUpdate(
             spreadsheetId=sheet_id, body={"valueInputOption": "RAW", "data": datos}).execute()
 
+    def escribir_celdas(self, sheet_id: str, celdas: list[tuple[str, object]]) -> None:
+        """celdas: [("'PESTAÑA'!B5", valor), …]. Escribe solo esas celdas (no toca fórmulas ni formato)."""
+        for i in range(0, len(celdas), 400):
+            datos = [{"range": r, "values": [[v]]} for r, v in celdas[i:i + 400]]
+            _con_reintento(self.sheets.spreadsheets().values().batchUpdate(
+                spreadsheetId=sheet_id, body={"valueInputOption": "USER_ENTERED", "data": datos}))
+
     def escribir_pestana(self, sheet_id: str, tabla: str, filas: list[list]) -> None:
         """Reemplaza todo el contenido de una pestaña (para el reporte)."""
         if tabla not in self.pestanas(sheet_id):
@@ -283,7 +300,8 @@ class Google:
 
     def agregar_pago(self, sheet_id: str, *, fecha_servicio: str, event_id: str, cliente: str,
                      monto: float, metodo: str, referencia: str, registro: str, estado: str,
-                     notas: str = "", anticipo: float = 0.0) -> str:
+                     notas: str = "", anticipo: float = 0.0, neto_clip: float | None = None,
+                     grupo: str = "", autorizo: str = "") -> str:
         """Un renglón por pago recibido. 'anticipo' (del calendario) solo se pone en el primer pago del servicio."""
         from calculos import abono, iva_a_declarar
         confirmado = estado == CONFIRMADO
@@ -298,6 +316,8 @@ class Google:
             "Abono sin IVA": abono(monto, metodo), "IVA a declarar": iva_a_declarar(monto),
             # criterio legal arriba (todo cobro causa IVA); aquí lo que hoy se declara: solo banco/terminal
             "IVA que se declara (práctica actual)": 0 if metodo == "Efectivo" else iva_a_declarar(monto),
+            "Neto Clip": round(float(neto_clip), 2) if neto_clip else "",
+            "Folio de grupo": grupo, "Autorizó excepción": autorizo,
         })
 
     def cambiar_estado(self, sheet_id: str, fila: int, estado: str, quien: str) -> None:
