@@ -22,13 +22,33 @@ BANCO = {"Transferencia"} | TARJETA       # cuentan como cobrados solo cuando se
 ANTICIPO_CONFIRMADO = "Anticipo confirmado"   # el depósito ES el anticipo del calendario: no se suma
 
 
-def abono(monto: float, metodo: str) -> float:
-    """Cuánto del precio sin IVA cubre un pago."""
+def abono(monto: float, metodo: str, neto: float | None = None) -> float:
+    """Cuánto del precio sin IVA cubre un pago.
+    Tarjeta (Clip): solo cuenta lo que cayó a BanBajío (decisión de Linda, 29-dic-2026): el neto real
+    de Clip si ya se anotó, o el neto estimado (monto − 3.6 % − IVA de la comisión), ÷ 1.16."""
     if metodo in SIN_IVA:
         return round(monto, 2)
     if metodo in TARJETA:
-        return round(monto / (1 + TASA) / (1 + RECARGO_CLIP), 2)
+        return round((neto or neto_clip(monto)) / (1 + TASA), 2)
     return round(monto / (1 + TASA), 2)
+
+
+def abono_pago(p: dict) -> float:
+    """abono() de un renglón de Pagos (usa su 'Neto Clip' si lo tiene)."""
+    try:
+        neto = float(str(p.get("Neto Clip") or "").replace("$", "").replace(",", "") or 0) or None
+    except ValueError:
+        neto = None
+    return abono(float(p["Monto"]), p.get("Método", p.get("Método de pago", "")), neto)
+
+
+# Con tarjeta se cobra 4 % de recargo pero Clip se queda con ~4.18 %: queda una diferencia chica
+# (≈0.35 %) que no se le cobra a la clienta. Hasta este margen la cuenta se da por liquidada.
+MARGEN_CLIP = 0.005
+
+
+def margen_tarjeta(base: float) -> float:
+    return round(base * MARGEN_CLIP + 0.5, 2)
 
 
 def neto_clip(monto: float) -> float:
@@ -80,10 +100,14 @@ def estado_cuenta(s, pagos: list[dict], extras: list[dict]) -> dict:
         abonado += abono(s.anticipo, s.anticipo_metodo or "Transferencia")
     for p in pagos:
         if cuenta_como_cobrado(p):
-            abonado += abono(float(p["Monto"]), p.get("Método", ""))
+            abonado += abono_pago(p)
     abonado = round(abonado, 2)
-    en_espera = round(sum(abono(float(p["Monto"]), p.get("Método", "")) for p in pagos if por_confirmar(p)), 2)
+    en_espera = round(sum(abono_pago(p) for p in pagos if por_confirmar(p)), 2)
     pendiente = round(max(base - abonado, 0.0), 2)
+    con_tarjeta = (s.anticipo and (s.anticipo_metodo or "") in TARJETA) or any(
+        cuenta_como_cobrado(p) and p.get("Método", "") in TARJETA for p in pagos)
+    if con_tarjeta and 0 < pendiente <= margen_tarjeta(base):
+        pendiente = 0.0                    # diferencia por la comisión de Clip: no se cobra
     if s.liquidado_en_calendario:
         pendiente = 0.0
     nada_hoy = base == 0 and getattr(s, "cobro_en_entrega", 0) > 0

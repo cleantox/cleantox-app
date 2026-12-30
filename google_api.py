@@ -313,7 +313,7 @@ class Google:
             "Confirmó": registro if confirmado else "",
             "Fecha confirmación": ahora().strftime("%Y-%m-%d %H:%M") if confirmado else "",
             "Notas": notas, "Event ID": event_id, "Referencia": referencia,
-            "Abono sin IVA": abono(monto, metodo), "IVA a declarar": iva_a_declarar(monto),
+            "Abono sin IVA": abono(monto, metodo, float(neto_clip) if neto_clip else None), "IVA a declarar": iva_a_declarar(monto),
             # criterio legal arriba (todo cobro causa IVA); aquí lo que hoy se declara: solo banco/terminal
             "IVA que se declara (práctica actual)": 0 if metodo == "Efectivo" else iva_a_declarar(monto),
             "Neto Clip": round(float(neto_clip), 2) if neto_clip else "",

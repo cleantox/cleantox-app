@@ -74,7 +74,7 @@ def abonado_de(s, pagos: list[dict], externos: list[dict]) -> float:
         total += calculos.abono(s.anticipo, s.anticipo_metodo or "Transferencia")
     for p in pagos:
         if calculos.cuenta_como_cobrado(p):
-            total += calculos.abono(float(p["Monto"]), p.get("Método", ""))
+            total += calculos.abono_pago(p)
     for x in externos:
         total += _num(x.get("Abono sin IVA"))
     return round(total, 2)
@@ -141,6 +141,10 @@ def por_cliente(servicios: list, pagos: list[dict], extras: list[dict], externos
             ab = abonado_de(s, pag_s, xt_s)
         if s.liquidado_en_calendario and ab < v:
             ab = v
+        con_tarjeta = (s.anticipo and (s.anticipo_metodo or "") in calculos.TARJETA) or any(
+            calculos.cuenta_como_cobrado(p) and p.get("Método", "") in calculos.TARJETA for p in pag_s)
+        if con_tarjeta and 0 < v - ab <= calculos.margen_tarjeta(v):
+            ab = v                          # diferencia por la comisión de Clip
         g["venta"] += v
         g["cobrado"] += ab
         g["event_ids"].append(s.event_id)
