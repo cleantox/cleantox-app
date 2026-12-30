@@ -101,7 +101,9 @@ ADMINISTRACION = _lista("ADMINISTRACION", ["administracion@cleantox.mx"])
 OPERACIONES = _lista("OPERACIONES", [])
 # rrhh@ (Evelyn o quien entre en su lugar): no recibe avisos, pero sí entra a la app con pantallas limitadas
 RRHH = [a.lower().strip() for a in cfg("RRHH", ["rrhh@cleantox.mx"])]
-LIMITE_GASTO = float(cfg("LIMITE_GASTO_SIN_DUENA", 600))     # gastos mayores los aprueba una dueña
+LIMITE_GASTO = float(cfg("LIMITE_GASTO_SIN_DUENA", 600))
+# Quién puede corregir el MONTO de un gasto ya registrado (además de las dueñas). Linda, 30-dic-2026: Viri.
+CORRIGEN_MONTOS = [a.lower().strip() for a in cfg("CORRIGEN_MONTOS", ["operaciones@cleantox.mx"])]     # gastos mayores los aprueba una dueña
 # Categorías de gasto = las mismas de FIN2026 (pestaña Datos, columna B, la lista de "Campo" en -MES).
 # Se leen de ahí; si FIN2026 no responde, se usa esta copia.
 FIN_SHEET_ID = cfg("FIN_SHEET_ID", "1h9zFaFOba3sh4v2UHvTXALBRuTnJcrFXJAVCEEYlOYo")
@@ -3131,6 +3133,68 @@ def seccion_cambiar_categoria(gastos: list[dict], usuario: str) -> None:
             refrescar(); st.rerun()
 
 
+def puede_corregir_monto(usuario: str) -> bool:
+    return MODO_LOCAL or es_duena(usuario) or usuario.lower().strip() in CORRIGEN_MONTOS
+
+
+def corregir_monto_gasto(x: dict, nuevo: float, motivo: str, usuario: str) -> str:
+    """Cambia el monto en Central y, si el gasto se copió a Gastos 2026 (efectivo), también ahí
+    (solo si ese renglón todavía tiene el monto anterior, para no pisar otro gasto)."""
+    anterior = g.numero(x.get("Monto"))
+    cuando = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
+    aviso = f"Monto corregido: {pesos(anterior)} → {pesos(nuevo)}."
+    m = re.search(r"Copiado a Gastos 2026 \((.+?), fila (\d+)\)", str(x.get("Notas", "")))
+    if m:
+        pestana, n = m.group(1), int(m.group(2))
+        try:
+            gg = google()
+            real = next((p for p in gg.pestanas(GASTOS_SHEET_ID) if p.strip().upper() == pestana.strip().upper()), None)
+            fila = (gg.valores(GASTOS_SHEET_ID, f"'{real}'!A{n}:E{n}") or [[]])[0] if real else []
+            if real and len(fila) >= 5 and abs(g.numero(fila[4]) - anterior) <= 0.5:
+                gg.escribir_fila(GASTOS_SHEET_ID, f"'{real}'!E{n}:E{n}", [round(nuevo, 2)])
+                aviso += f" También en Gastos 2026 ({pestana}, fila {n})."
+            else:
+                aviso += (f" ⚠️ En Gastos 2026 ({pestana}, fila {n}) el renglón ya no coincide con este gasto: "
+                          "corrígelo ahí a mano.")
+        except Exception as e:
+            aviso += f" ⚠️ No se pudo corregir en Gastos 2026 ({type(e).__name__}): corrígelo ahí a mano."
+    nota = str(x.get("Notas", ""))
+    nota = (nota + " · " if nota else "") + (f"Monto: {pesos(anterior)} → {pesos(nuevo)} "
+                                             f"({usuario.split('@')[0]}, {cuando}): {motivo}")
+    google().actualizar(SHEET_ID, "Gastos", x["_fila"], {"Monto": round(nuevo, 2), "Notas": nota})
+    return aviso
+
+
+def seccion_corregir_monto(gastos: list[dict], usuario: str) -> None:
+    """Corregir el monto de un gasto mal capturado. Pide motivo y deja la historia en Notas."""
+    vivos = sorted([x for x in gastos if x.get("Estado") != g.GASTO_RECHAZADO and x.get("ID")],
+                   key=lambda x: str(x.get("Fecha", "")), reverse=True)[:300]
+    if not vivos:
+        return
+    with st.expander("✏️ Corregir el monto de un gasto"):
+        busca = st.text_input("Buscar", key="mon_buscar", placeholder="Concepto, persona o monto")
+        if busca.strip():
+            b = busca.strip().lower()
+            vivos = [x for x in vivos if b in f"{x.get('Concepto')} {x.get('Registró')} {x.get('Monto')}".lower()]
+        if not vivos:
+            st.caption(_fechas_visible("No hay gastos con esa búsqueda."))
+            return
+        etiqueta = {x["ID"]: f"{x.get('Fecha')} · {pesos(g.numero(x.get('Monto')))} · {x.get('Concepto')} · "
+                             f"{x.get('Registró')} · {x.get('Estado')}" for x in vivos}
+        gid = st.selectbox("Gasto", list(etiqueta), format_func=_fechas_etiqueta(lambda i: etiqueta[i]), key="mon_gasto")
+        x = next(v for v in vivos if v["ID"] == gid)
+        if x.get("Ticket"):
+            st.link_button("Ver ticket", x["Ticket"])
+        actual = g.numero(x.get("Monto"))
+        nuevo = st.number_input("Monto correcto", min_value=0.0, value=float(actual), step=1.0, format="%.2f",
+                                key=f"mon_nuevo_{gid}")
+        motivo = st.text_input("Motivo", key=f"mon_motivo_{gid}", placeholder="Ej. faltó un cero, el ticket dice otra cosa")
+        listo = abs(nuevo - actual) > 0.004 and motivo.strip() and nuevo > 0
+        if st.button("Guardar monto", key=f"mon_ok_{gid}", type="primary", disabled=not listo):
+            st.session_state["aviso_gasto"] = corregir_monto_gasto(x, nuevo, motivo.strip(), usuario)
+            refrescar(); st.rerun()
+
+
 def puede_aprobar_gasto(usuario: str, gasto: dict) -> bool:
     r = rol(usuario)
     if r == "dueña":
@@ -3190,6 +3254,8 @@ def vista_gastos(usuario: str) -> None:
         seccion_por_facturar(usuario, gastos)
     if rol(usuario) == "dueña":
         seccion_cambiar_categoria(gastos, usuario)
+    if puede_corregir_monto(usuario):
+        seccion_corregir_monto(gastos, usuario)
 
     with st.expander("➕ Registrar un gasto", expanded=not pend):
         formulario_gasto(usuario, "oficina")
