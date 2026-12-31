@@ -111,12 +111,11 @@ CORRIGEN_MONTOS = [a.lower().strip() for a in cfg("CORRIGEN_MONTOS", ["operacion
 # Se leen de ahí; si FIN no responde, se usa esta copia.
 ALMACEN = almacen.desde_config(cfg)          # app de almacén de Mitzi; sin ALMACEN_API_KEY queda apagada
 ALMACEN_APP_URL = cfg("ALMACEN_APP_URL", almacen.URL_APP)
-CATEGORIAS_GASTO = ["Adquisición de equipo", "Aguinaldo", "Carga social", "Contador", "Daños por trabajador",
-                    "Devoluciones a clientes",
+CATEGORIAS_GASTO = ["Adquisición de equipo", "Aguinaldo", "Carga social", "Contador", "Devoluciones a clientes",
                     "Extraordinarios", "Facturas", "Gastos de oficina", "Gestiones vehículares", "Impuestos",
                     "Insumos", "Inversión en tecnología", "Lavado de tapetes", "Mano de Obra",
                     "Mantenimiento de equipo", "Mkt Digital", "Nómina administrativos", "Nómina directiva",
-                    "Préstamo a empleado", "Préstamo socias", "Pulido de mármol", "Reparación camionetas", "Transporte",
+                    "Préstamo socias", "Pulido de mármol", "Reparación camionetas", "Transporte",
                     "Traspaso entre cuentas", "Viáticos"]
 
 LINK_SECRET = cfg("LINK_SECRET")
@@ -811,12 +810,8 @@ def vista_coordinadora(qp) -> None:
     ya_pagos = g.pagos_de_evento(tabla("Pagos"), s.event_id)
     for p in ya_pagos:
         icono = {g.CONFIRMADO: "✅", g.RECHAZADO: "✖"}.get(p.get("Estado"), "⏳")
-        if p.get("Método") in calculos.TARJETA and calculos.por_confirmar(p):
-            st.caption(_fechas_visible(md(f"{icono} Ya registrado: pago con tarjeta · por confirmar con Clip · "
-                                          f"folio {p.get('ID')}")))
-        else:
-            st.caption(_fechas_visible(md(f"{icono} Ya registrado: {pesos(g.numero(p.get('Monto')))} · {p.get('Método')} · "
-                          f"{p.get('Estado')} · folio {p.get('ID')}")))
+        st.caption(_fechas_visible(md(f"{icono} Ya registrado: {pesos(g.numero(p.get('Monto')))} · {p.get('Método')} · "
+                      f"{p.get('Estado')} · folio {p.get('ID')}")))
     directo = pago_directo(s)
     if directo and not ec["liquidado"]:
         st.info(_fechas_visible("💬 Marcado: el cliente paga directo a la oficina. La oficina lo confirma con el banco; "
@@ -859,8 +854,7 @@ def vista_coordinadora(qp) -> None:
         sugerido = calculos.cobrar(falta, metodo)
         st.metric(f"Cobra · {ETIQUETA_METODO[metodo]}", pesos(sugerido))
         if metodo == calculos.CLIP:
-            st.caption(_fechas_visible("Con tarjeta se cobra lo mismo que por transferencia. La oficina lo confirma "
-                                       "cuando Clip deposita en el banco."))
+            st.caption(_fechas_visible("Incluye el 4 % por pagar con tarjeta. La oficina lo revisa contra la cuenta de Clip."))
         elif metodo == "Transferencia":
             st.caption(_fechas_visible("El monto de la transferencia no se cambia. La oficina la confirma con el banco."))
 
@@ -872,26 +866,22 @@ def vista_coordinadora(qp) -> None:
                 notas=(nota_anticipo(s) + " " if es_anticipo else "") + extra.get("notas", ""),
                 anticipo=anticipo_para_pago(s), autorizo=autorizo,
                 neto_clip=calculos.neto_clip(monto) if metodo in calculos.TARJETA else None)
-            tarjeta = metodo in calculos.TARJETA
             cuerpo = (f"{quien} reportó un pago.\n\nCliente: {s.cliente}\nServicio: {s.tipo_servicio} · {hora}\n"
-                      + (f"Pago con tarjeta: por confirmar con el depósito de Clip (debió cobrar {pesos(monto)})\n"
-                         if tarjeta else f"Monto: {pesos(monto)} ({ETIQUETA_METODO.get(metodo, metodo)})\n"))
+                      f"Monto: {pesos(monto)} ({ETIQUETA_METODO.get(metodo, metodo)})\n")
             if metodo == "Efectivo":
                 cuerpo += f"Queda por cobrar: {pesos(max(falta - calculos.abono(monto, metodo), 0))}\n"
             else:
                 cuerpo += "Por confirmar con el banco / Clip.\n"
             cuerpo += f"Notas: {extra.get('notas') or '—'}\nFolio: {pid}\n\nRevísalo en: {APP_URL}\n"
             try:
-                gg.enviar_correo(NOTIFICAR_A, (f"💳 Pago con tarjeta (por confirmar con Clip) – {s.cliente}" if tarjeta
-                                              else f"💵 {ETIQUETA_METODO.get(metodo, metodo)} reportado {pesos(monto)} – "
-                                                   f"{s.cliente}"), cuerpo)
+                gg.enviar_correo(NOTIFICAR_A, f"💵 {ETIQUETA_METODO.get(metodo, metodo)} reportado {pesos(monto)} – "
+                                              f"{s.cliente}", cuerpo)
             except Exception:
                 pass
             refrescar()
             st.session_state["n_cobro"] = st.session_state.get("n_cobro", 0) + 1     # formulario limpio
-            st.session_state["aviso"] = ((f"Pago con tarjeta registrado. Folio {pid}. La oficina lo confirma cuando "
-                                          "Clip deposite." if tarjeta else f"Pago de {pesos(monto)} registrado. Folio {pid}.")
-                                         + ("" if metodo == "Efectivo" or tarjeta else " La oficina lo confirma con el banco."))
+            st.session_state["aviso"] = (f"Pago de {pesos(monto)} registrado. Folio {pid}."
+                                         + ("" if metodo == "Efectivo" else " La oficina lo confirma con el banco."))
 
         with st.form(f"cobro_{st.session_state.get('n_cobro', 0)}_{metodo}"):
             if metodo == "Efectivo":
@@ -1403,7 +1393,7 @@ def vista_oficina() -> None:
                 ir(vista="novedades", ver=None)
 
     if acceso_almacen and (mi_rol == "almacen" or vista == "almacen"):
-        ct_almacen.mostrar()
+        ct_almacen.mostrar(servicios_del_dia=servicios_para_almacen_integrado)
         return
     st.session_state["_con_anio"] = vista in ("global", "dinero", "resultados", "indicadores") and es_duena(usuario)
     if st.session_state["_con_anio"]:
@@ -2393,12 +2383,11 @@ def nomina_del_mes(anio: int, mes: int) -> dict:
     pestana = next((p for p in gg.pestanas(nid) if p.strip().upper() == MESES_LARGO[mes - 1]), None)
     if not pestana:
         return vacio
-    rs = nomina.semanas_de_pestana(gg.valores(nid, f"'{pestana}'!A1:CZ80"), MESES_LARGO[mes - 1], anio, hoy())
+    rs = nomina.semanas_de_pestana(gg.valores(nid, f"'{pestana}'!A1:CZ80"), MESES_LARGO[mes - 1])
     return {"total": round(sum(r["Total nómina"] for r in rs), 2),
             "transfer": round(sum(r["Transferencia"] for r in rs), 2),
             "efectivo": round(sum(r["Efectivo entregado"] for r in rs), 2),
-            "semanas": len({r["Semana"] for r in rs}),
-            "sin_entregado": sorted({r["Semana"] for r in rs if r.get("Entregado vacío")})}
+            "semanas": len({r["Semana"] for r in rs})}
 
 
 def banco_del_mes(anio: int, mes: int) -> dict:
@@ -3018,14 +3007,6 @@ def vista_tablero(usuario: str) -> None:
     if not conteos or (hoy() - conteos[-1]).days > 7:
         alertas.append(("🟠", "Caja sin contar en los últimos 7 días" if conteos else "Nunca se ha registrado un conteo de caja",
                         "💰 Dinero → Efectivo"))
-    for f_ in (hoy().replace(day=1) - timedelta(days=1), hoy()):
-        try:
-            faltan = nomina_del_mes(f_.year, f_.month).get("sin_entregado") or []
-        except Exception:
-            faltan = []
-        for sem in faltan:
-            alertas.append(("🟠", f"Nómina {global2026.MESES[f_.month - 1].lower()}, semana {sem}: falta anotar "
-                                  "\"Entregado\" (la app usó \"Efectivo a entregar\")", archivos.nombre("nomina", f_.year)))
     ant = hoy().replace(day=1) - timedelta(days=1)
     mes_ant = global2026.MESES[ant.month - 1]
     clave = mes_ant if ant.year == 2026 else f"{mes_ant} {ant.year}"
@@ -3689,31 +3670,20 @@ def mandar_dia_a_almacen(dia: date) -> str:
         return f"⚠️ No se pudo mandar a almacén: {e}"
 
 
+def servicios_para_almacen_integrado(dia: date) -> list[dict]:
+    """Lista mínima para vincular movimientos; no expone domicilio, teléfono ni precios."""
+    filas=[]
+    for ev in eventos_dia(dia):
+        if not es_servicio(ev):continue
+        s=parsear_evento(ev,"Servicios CleanTox")
+        filas.append({"id":s.event_id,"cliente":s.cliente,"hora":s.inicio.astimezone(TZ).strftime("%H:%M") if s.inicio else ""})
+    return sorted(filas,key=lambda s:(s["hora"],s["cliente"]))
+
+
 def seccion_almacen_servicio(s) -> None:
-    """En la ficha (oficina): insumos y máquinas que salieron para este servicio."""
-    if not ALMACEN.activo:
-        return
-    d = fecha_servicio(s)
-    movs, err = almacen_salidas(d - timedelta(days=3), d + timedelta(days=3))
-    maqs, mmovs, err2 = almacen_maquinas(d - timedelta(days=3), d + timedelta(days=3))
-    mios, mmios = almacen.de_servicio(movs, s.event_id), almacen.de_servicio(mmovs, s.event_id)
-    with st.expander(f"📦 Insumos y máquinas ({len(mios)} movimientos, {len(mmios)} máquinas)"):
-        if err or err2:
-            st.warning(_fechas_visible(err or err2))
-        if mios:
-            costo = almacen.costo_por_servicio(mios).get(s.event_id, 0)
-            st.dataframe(_fechas_visible(pd.DataFrame([{"Tipo": m.get("tipo"), "Insumo": m.get("insumo"),
-                                        "Presentación": m.get("presentacion"), "Cantidad": m.get("cantidad"),
-                                        "Costo": m.get("costo_total")} for m in mios])),
-                         hide_index=True, width="stretch",
-                         column_config={"Costo": st.column_config.NumberColumn(format="$%.2f")})
-            st.caption(_fechas_visible(f"Costo de insumos del servicio (salidas − devoluciones, sin IVA): {pesos(costo)}"))
-        else:
-            st.caption(_fechas_visible("Almacén no ha registrado insumos para este servicio."))
-        nombre = {m.get("id"): m.get("nombre") for m in maqs}
-        for m in mmios:
-            st.markdown(_fechas_visible(md(f"🛠️ {nombre.get(m.get('maquina_id'), m.get('maquina_id'))} · {m.get('persona') or ''}"
-                           f" · {'regresó' if m.get('regreso') else '**no ha regresado**'}")))
+    """Consulta el almacén operativo integrado, sin depender de la API anterior."""
+    import ct_servicios
+    ct_servicios.mostrar(s)
 
 
 def resumen_almacen(mes: date, servicios: list) -> None:

@@ -62,7 +62,11 @@ def ejecutar(accion, valores):
         if accion=='registrar':
             args=(actor,anterior['id'],valores['producto'],valores['tipo'],valores['fecha'],
                   valores['cantidad'],valores['nota'],valores['costo'])
-            r=cn.execute('SELECT almacen_operativo.registrar_movimiento(%s,%s,%s,%s,%s,%s,%s,%s) r',args).fetchone()['r']
+            contexto=valores.get('servicio')
+            if contexto:
+                r=cn.execute('SELECT almacen_operativo.registrar_movimiento_servicio(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) r',args+(contexto['id'],contexto['referencia'])).fetchone()['r']
+            else:
+                r=cn.execute('SELECT almacen_operativo.registrar_movimiento(%s,%s,%s,%s,%s,%s,%s,%s) r',args).fetchone()['r']
         elif accion=='corregir':
             from psycopg.types.json import Jsonb
             args=(actor,anterior['id'],valores['registro'],Jsonb(valores['esperado']),valores['tipo'],
@@ -125,7 +129,13 @@ def nuevo(datos):
     catalogo={p['id']:p for p in datos['products']}
     pid=st.selectbox('Insumo',[p['id'] for p in productos],format_func=_fechas_etiqueta(lambda x:catalogo[x]['name']+' · '+catalogo[x]['code']),key='ctop_prueba_producto')
     p=catalogo[pid]
-    tipo=st.selectbox('Movimiento',['Entrada','Salida','Devolución'],key='ctop_prueba_tipo')
+    contexto=st.session_state.get('ctop_servicio_captura')
+    if contexto:
+        st.info('Servicio vinculado: '+contexto['referencia'])
+        if st.button('Quitar vínculo con este servicio'):
+            st.session_state.pop('ctop_servicio_captura',None);st.rerun()
+    tipo=st.selectbox('Movimiento',['Salida','Devolución'] if contexto else ['Entrada','Salida','Devolución'],key='ctop_prueba_tipo')
+    if contexto and tipo=='Devolución':st.caption('Registra solo la cantidad que regresa utilizable y vuelve al inventario. No puede superar lo que salió para este servicio.')
     botella=p['presentation']=='Botella'
     u,factor=unidad(p)
     actual=saldo(datos,pid)
@@ -167,7 +177,7 @@ def nuevo(datos):
         costo=precio/factor
     if st.button('Guardar movimiento',type='primary',disabled=bloqueado or not nota.strip()):
         try:
-            resultado=ejecutar('registrar',{'producto':pid,'tipo':tipo,'fecha':fecha.isoformat(),'cantidad':float(n) if botella else q,'nota':nota,'costo':costo})
+            resultado=ejecutar('registrar',{'producto':pid,'tipo':tipo,'fecha':fecha.isoformat(),'cantidad':float(n) if botella else q,'nota':nota,'costo':costo,**({'servicio':contexto} if contexto else {})})
         except Exception as e:error_seguro(e)
         else:
             st.session_state['ctop__prueba_movimiento_guardado']={
@@ -241,7 +251,7 @@ def editar(datos):
             revision.tabla(correcciones)
 
 
-def mostrar():
+def mostrar(servicios_del_dia=None):
     try:revision.identidad()
     except PermissionError as e:st.error(_fechas_visible(str(e)));return
     if st.query_params.get('producto'):
@@ -262,7 +272,7 @@ def mostrar():
     except Exception as e:error_seguro(e);return
     import ct_qr as almacen_qr
     almacen_qr.preparar_navegacion(datos)
-    acciones=['Nuevo movimiento','Editar movimiento','Conteo físico','Compras','Planeación mensual','Mantenimiento y revisiones','Bitácoras diarias','Resumen y reportes','Lector QR y etiquetas','Importar catálogos','Existencias','Editar catálogos','Altas de catálogos','Ocultar / reactivar']
+    acciones=['Nuevo movimiento','Editar movimiento','Conteo físico','Compras','Servicios: salidas y regresos','Planeación mensual','Mantenimiento y revisiones','Bitácoras diarias','Resumen y reportes','Lector QR y etiquetas','Importar catálogos','Existencias','Editar catálogos','Altas de catálogos','Ocultar / reactivar']
     if not habilitado:acciones=['Existencias','Resumen y reportes','Lector QR y etiquetas']
     if st.session_state.get('ctop_prueba_accion') not in acciones:st.session_state['ctop_prueba_accion']=acciones[0]
     accion=st.selectbox('Acción',acciones,key='ctop_prueba_accion')
@@ -274,6 +284,9 @@ def mostrar():
     elif accion=='Compras':
         import ct_compras as almacen_compras
         almacen_compras.mostrar(datos)
+    elif accion=='Servicios: salidas y regresos':
+        import ct_servicios
+        ct_servicios.seleccionar_servicio(servicios_del_dia)
     elif accion=='Planeación mensual':
         import ct_planeacion as almacen_planeacion
         almacen_planeacion.mostrar(datos)
