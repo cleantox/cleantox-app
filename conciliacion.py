@@ -330,8 +330,11 @@ def conciliar_clip(gg, sheet_id: str, dias: int = 5) -> int:
         if len(sols) != 1:
             continue
         ids = []
+        deposito = _num(m.get("Importe"))
         for p in sols[0]:
             gg.cambiar_estado(sheet_id, p["_fila"], "Confirmado", QUIEN)
+            if len(sols[0]) == 1:                     # un solo cobro: su neto real es el depósito
+                gg.actualizar(sheet_id, "Pagos", p["_fila"], {"Neto Clip": round(deposito, 2)})
             ids.append(str(p.get("ID")))
             pend.remove(p)
         gg.actualizar(sheet_id, HOJA_MOV, m["_fila"], {COL_CLIENTE: f"Clip · pagos {', '.join(ids)}",

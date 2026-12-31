@@ -40,13 +40,13 @@ GASTOS_OPERACION = {
                                          "gestiones vehiculares", "gasolina"],
     "Oficina y contador": ["gastos de oficina", "contador"],
     "Mantenimiento de equipo": ["mantenimiento de equipo"],
-    "Extraordinarios": ["extraordinarios"],
+    "Extraordinarios": ["extraordinarios", "danos por trabajador"],
 }
 INVERSION = {"Equipo": ["adquisicion de equipo"], "Tecnología (apps, sistemas)": ["inversion en tecnologia"]}
 CARGA_SOCIAL = ["carga social"]
 AGUINALDO = ["aguinaldo"]
 DEVOLUCIONES = ["devoluciones a clientes"]
-FUERA = ["facturas", "prestamo socias", "traspaso"]   # no son gasto
+FUERA = ["facturas", "prestamo", "traspaso"]   # no son gasto (préstamos a socias o a empleados: alguien te lo debe)
 DIRECTIVA = ["nomina directiva"]
 IMPUESTOS = ["impuestos"]
 

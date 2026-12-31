@@ -111,11 +111,12 @@ CORRIGEN_MONTOS = [a.lower().strip() for a in cfg("CORRIGEN_MONTOS", ["operacion
 # Se leen de ahí; si FIN no responde, se usa esta copia.
 ALMACEN = almacen.desde_config(cfg)          # app de almacén de Mitzi; sin ALMACEN_API_KEY queda apagada
 ALMACEN_APP_URL = cfg("ALMACEN_APP_URL", almacen.URL_APP)
-CATEGORIAS_GASTO = ["Adquisición de equipo", "Aguinaldo", "Carga social", "Contador", "Devoluciones a clientes",
+CATEGORIAS_GASTO = ["Adquisición de equipo", "Aguinaldo", "Carga social", "Contador", "Daños por trabajador",
+                    "Devoluciones a clientes",
                     "Extraordinarios", "Facturas", "Gastos de oficina", "Gestiones vehículares", "Impuestos",
                     "Insumos", "Inversión en tecnología", "Lavado de tapetes", "Mano de Obra",
                     "Mantenimiento de equipo", "Mkt Digital", "Nómina administrativos", "Nómina directiva",
-                    "Préstamo socias", "Pulido de mármol", "Reparación camionetas", "Transporte",
+                    "Préstamo a empleado", "Préstamo socias", "Pulido de mármol", "Reparación camionetas", "Transporte",
                     "Traspaso entre cuentas", "Viáticos"]
 
 LINK_SECRET = cfg("LINK_SECRET")
@@ -810,8 +811,12 @@ def vista_coordinadora(qp) -> None:
     ya_pagos = g.pagos_de_evento(tabla("Pagos"), s.event_id)
     for p in ya_pagos:
         icono = {g.CONFIRMADO: "✅", g.RECHAZADO: "✖"}.get(p.get("Estado"), "⏳")
-        st.caption(_fechas_visible(md(f"{icono} Ya registrado: {pesos(g.numero(p.get('Monto')))} · {p.get('Método')} · "
-                      f"{p.get('Estado')} · folio {p.get('ID')}")))
+        if p.get("Método") in calculos.TARJETA and calculos.por_confirmar(p):
+            st.caption(_fechas_visible(md(f"{icono} Ya registrado: pago con tarjeta · por confirmar con Clip · "
+                                          f"folio {p.get('ID')}")))
+        else:
+            st.caption(_fechas_visible(md(f"{icono} Ya registrado: {pesos(g.numero(p.get('Monto')))} · {p.get('Método')} · "
+                          f"{p.get('Estado')} · folio {p.get('ID')}")))
     directo = pago_directo(s)
     if directo and not ec["liquidado"]:
         st.info(_fechas_visible("💬 Marcado: el cliente paga directo a la oficina. La oficina lo confirma con el banco; "
@@ -854,7 +859,8 @@ def vista_coordinadora(qp) -> None:
         sugerido = calculos.cobrar(falta, metodo)
         st.metric(f"Cobra · {ETIQUETA_METODO[metodo]}", pesos(sugerido))
         if metodo == calculos.CLIP:
-            st.caption(_fechas_visible("Incluye el 4 % por pagar con tarjeta. La oficina lo revisa contra la cuenta de Clip."))
+            st.caption(_fechas_visible("Con tarjeta se cobra lo mismo que por transferencia. La oficina lo confirma "
+                                       "cuando Clip deposita en el banco."))
         elif metodo == "Transferencia":
             st.caption(_fechas_visible("El monto de la transferencia no se cambia. La oficina la confirma con el banco."))
 
@@ -866,22 +872,26 @@ def vista_coordinadora(qp) -> None:
                 notas=(nota_anticipo(s) + " " if es_anticipo else "") + extra.get("notas", ""),
                 anticipo=anticipo_para_pago(s), autorizo=autorizo,
                 neto_clip=calculos.neto_clip(monto) if metodo in calculos.TARJETA else None)
+            tarjeta = metodo in calculos.TARJETA
             cuerpo = (f"{quien} reportó un pago.\n\nCliente: {s.cliente}\nServicio: {s.tipo_servicio} · {hora}\n"
-                      f"Monto: {pesos(monto)} ({ETIQUETA_METODO.get(metodo, metodo)})\n")
+                      + (f"Pago con tarjeta: por confirmar con el depósito de Clip (debió cobrar {pesos(monto)})\n"
+                         if tarjeta else f"Monto: {pesos(monto)} ({ETIQUETA_METODO.get(metodo, metodo)})\n"))
             if metodo == "Efectivo":
                 cuerpo += f"Queda por cobrar: {pesos(max(falta - calculos.abono(monto, metodo), 0))}\n"
             else:
                 cuerpo += "Por confirmar con el banco / Clip.\n"
             cuerpo += f"Notas: {extra.get('notas') or '—'}\nFolio: {pid}\n\nRevísalo en: {APP_URL}\n"
             try:
-                gg.enviar_correo(NOTIFICAR_A, f"💵 {ETIQUETA_METODO.get(metodo, metodo)} reportado {pesos(monto)} – "
-                                              f"{s.cliente}", cuerpo)
+                gg.enviar_correo(NOTIFICAR_A, (f"💳 Pago con tarjeta (por confirmar con Clip) – {s.cliente}" if tarjeta
+                                              else f"💵 {ETIQUETA_METODO.get(metodo, metodo)} reportado {pesos(monto)} – "
+                                                   f"{s.cliente}"), cuerpo)
             except Exception:
                 pass
             refrescar()
             st.session_state["n_cobro"] = st.session_state.get("n_cobro", 0) + 1     # formulario limpio
-            st.session_state["aviso"] = (f"Pago de {pesos(monto)} registrado. Folio {pid}."
-                                         + ("" if metodo == "Efectivo" else " La oficina lo confirma con el banco."))
+            st.session_state["aviso"] = ((f"Pago con tarjeta registrado. Folio {pid}. La oficina lo confirma cuando "
+                                          "Clip deposite." if tarjeta else f"Pago de {pesos(monto)} registrado. Folio {pid}.")
+                                         + ("" if metodo == "Efectivo" or tarjeta else " La oficina lo confirma con el banco."))
 
         with st.form(f"cobro_{st.session_state.get('n_cobro', 0)}_{metodo}"):
             if metodo == "Efectivo":
@@ -2383,11 +2393,12 @@ def nomina_del_mes(anio: int, mes: int) -> dict:
     pestana = next((p for p in gg.pestanas(nid) if p.strip().upper() == MESES_LARGO[mes - 1]), None)
     if not pestana:
         return vacio
-    rs = nomina.semanas_de_pestana(gg.valores(nid, f"'{pestana}'!A1:CZ80"), MESES_LARGO[mes - 1])
+    rs = nomina.semanas_de_pestana(gg.valores(nid, f"'{pestana}'!A1:CZ80"), MESES_LARGO[mes - 1], anio, hoy())
     return {"total": round(sum(r["Total nómina"] for r in rs), 2),
             "transfer": round(sum(r["Transferencia"] for r in rs), 2),
             "efectivo": round(sum(r["Efectivo entregado"] for r in rs), 2),
-            "semanas": len({r["Semana"] for r in rs})}
+            "semanas": len({r["Semana"] for r in rs}),
+            "sin_entregado": sorted({r["Semana"] for r in rs if r.get("Entregado vacío")})}
 
 
 def banco_del_mes(anio: int, mes: int) -> dict:
@@ -3007,6 +3018,14 @@ def vista_tablero(usuario: str) -> None:
     if not conteos or (hoy() - conteos[-1]).days > 7:
         alertas.append(("🟠", "Caja sin contar en los últimos 7 días" if conteos else "Nunca se ha registrado un conteo de caja",
                         "💰 Dinero → Efectivo"))
+    for f_ in (hoy().replace(day=1) - timedelta(days=1), hoy()):
+        try:
+            faltan = nomina_del_mes(f_.year, f_.month).get("sin_entregado") or []
+        except Exception:
+            faltan = []
+        for sem in faltan:
+            alertas.append(("🟠", f"Nómina {global2026.MESES[f_.month - 1].lower()}, semana {sem}: falta anotar "
+                                  "\"Entregado\" (la app usó \"Efectivo a entregar\")", archivos.nombre("nomina", f_.year)))
     ant = hoy().replace(day=1) - timedelta(days=1)
     mes_ant = global2026.MESES[ant.month - 1]
     clave = mes_ant if ant.year == 2026 else f"{mes_ant} {ant.year}"

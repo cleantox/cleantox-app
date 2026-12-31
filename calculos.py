@@ -16,7 +16,8 @@ SIN_IVA = {"Efectivo"}
 # Clip / tarjeta (TDC). "Terminal" es el nombre viejo: se trata igual (decisión de Linda, 29-dic-2026).
 CLIP = "Clip"
 TARJETA = {CLIP, "Terminal"}
-RECARGO_CLIP = 0.04                       # lo que se le cobra de más al cliente por pagar con tarjeta
+RECARGO_CLIP = 0.0                        # con tarjeta se cobra lo mismo que por transferencia: SIN recargo
+                                          # (Linda, 31-dic-2026). La comisión de Clip la absorbe CleanTox.
 COMISION_CLIP = 0.036                     # lo que cobra Clip (+ IVA de la comisión)
 BANCO = {"Transferencia"} | TARJETA       # cuentan como cobrados solo cuando se confirman
 ANTICIPO_CONFIRMADO = "Anticipo confirmado"   # el depósito ES el anticipo del calendario: no se suma
@@ -42,9 +43,9 @@ def abono_pago(p: dict) -> float:
     return abono(float(p["Monto"]), p.get("Método", p.get("Método de pago", "")), neto)
 
 
-# Con tarjeta se cobra 4 % de recargo pero Clip se queda con ~4.18 %: queda una diferencia chica
-# (≈0.35 %) que no se le cobra a la clienta. Hasta este margen la cuenta se da por liquidada.
-MARGEN_CLIP = 0.005
+# Con tarjeta se cobra el precio con IVA y Clip se queda con ~4.18 % (3.6 % + IVA): esa diferencia es la
+# comisión de Clip, no algo que deba la clienta. Hasta este margen la cuenta se da por liquidada.
+MARGEN_CLIP = COMISION_CLIP * (1 + TASA) + 0.005
 
 
 def margen_tarjeta(base: float) -> float:

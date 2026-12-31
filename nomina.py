@@ -30,8 +30,22 @@ def _norm(t: str) -> str:
     return re.sub(r"\s+", " ", str(t or "")).strip().lower()
 
 
-def semanas_de_pestana(filas: list[list], mes: str) -> list[dict]:
-    """filas: valores crudos de la pestaña (A1:…). Devuelve renglones por persona y semana."""
+def _jueves(texto: str, mes: str, anio: int | None):
+    """Fecha del jueves de la semana ("Jueves 24" en la pestaña DICIEMBRE de 2026 -> 2026-12-24)."""
+    from datetime import date
+    m = re.search(r"(\d+)", str(texto or ""))
+    if not (m and anio and mes.upper() in MESES):
+        return None
+    try:
+        return date(anio, MESES.index(mes.upper()) + 1, int(m.group(1)))
+    except ValueError:
+        return None
+
+
+def semanas_de_pestana(filas: list[list], mes: str, anio: int | None = None, hoy=None) -> list[dict]:
+    """filas: valores crudos de la pestaña (A1:…). Devuelve renglones por persona y semana.
+    Con anio y hoy: si una semana ya se pagó (el viernes después de su jueves) y "Entregado" está vacío,
+    se toma "Efectivo a entregar" (ya trae restados descuentos y retención) y se marca "Entregado vacío"."""
     enc_i = next((i for i, f in enumerate(filas[:8]) if f and _norm(f[0]) == "empleado"), None)
     if enc_i is None:
         return []
@@ -45,6 +59,9 @@ def semanas_de_pestana(filas: list[list], mes: str) -> list[dict]:
             continue
         dias_cols = list(range(t - 12, t - 5))
         semana = f"{filas[enc_i][dias_cols[0]]} – {filas[enc_i][dias_cols[-1]]}".replace("\n", " ")
+        from datetime import timedelta
+        jue = _jueves(filas[enc_i][dias_cols[-1]], mes, anio)
+        pagada = bool(jue and hoy and hoy >= jue + timedelta(days=1))      # se paga el viernes
 
         def c(fila, j):
             return fila[j] if j < len(fila) else ""
@@ -57,6 +74,12 @@ def semanas_de_pestana(filas: list[list], mes: str) -> list[dict]:
             if total == 0 and _num(c(fila, t + 4)) == 0:
                 continue
             nombre = re.sub(r"^n[oó]mina\s+", "", nombre, flags=re.I).strip()
+            entregado = _num(c(fila, t + 4))
+            vacio = False
+            if not str(c(fila, t + 4)).strip() and pagada:
+                a_entregar = _num(c(fila, t + 5))
+                if a_entregar > 0:
+                    entregado, vacio = a_entregar, True
             dias = sum(1 for j in dias_cols if _num(c(fila, j)) > 0)
             out.append({
                 "Mes": mes.title(), "Semana": semana, "Empleado": nombre, "Días": dias,
@@ -64,7 +87,7 @@ def semanas_de_pestana(filas: list[list], mes: str) -> list[dict]:
                 "Otros": _num(c(fila, t - 3)), "Descuentos": _num(c(fila, t - 2)),
                 "Retención": _num(c(fila, t - 1)), "Total nómina": total,
                 "Neto": _num(c(fila, t + 1)), "Transferencia": _num(c(fila, t + 2)),
-                "Efectivo entregado": _num(c(fila, t + 4)),
+                "Efectivo entregado": entregado, "Entregado vacío": vacio,
                 "Comentarios": str(c(fila, t + 6)).strip(),
             })
     return out
