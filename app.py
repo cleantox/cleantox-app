@@ -22,7 +22,7 @@ import streamlit as st
 
 import almacen
 import almacen_revision
-import almacen_pruebas
+import ct_almacen
 import calculos
 import cobranza
 import conciliacion
@@ -1393,7 +1393,7 @@ def vista_oficina() -> None:
                 ir(vista="novedades", ver=None)
 
     if acceso_almacen and (mi_rol == "almacen" or vista == "almacen"):
-        almacen_pruebas.mostrar()
+        ct_almacen.mostrar()
         return
     st.session_state["_con_anio"] = vista in ("global", "dinero", "resultados", "indicadores") and es_duena(usuario)
     if st.session_state["_con_anio"]:
