@@ -45,7 +45,11 @@ from firma import recuadro_firma
 from parser_servicios import es_servicio, parsear_evento
 
 TZ = ZoneInfo("America/Mexico_City")
+from icono_app import configurar as configurar_icono_app
+_icono_inicio_listo = configurar_icono_app()
 st.set_page_config(page_title="CleanTox · Servicios", page_icon="icono.png", layout="wide")
+if not _icono_inicio_listo:
+    st.warning("No se pudo actualizar el ícono de inicio; la app sigue disponible.")
 st.markdown(
     _fechas_visible("<style>[data-testid='stDecoration'],.stAppDeployButton,[data-testid='stMainMenu'],"
     "[data-testid='stToolbarActions']{display:none!important}"
