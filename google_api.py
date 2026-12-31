@@ -33,6 +33,12 @@ SCOPES = [
 HOJA_PAGOS = "Pagos"
 TABLAS = {
     "Saldos iniciales": ["Cuenta", "Monto", "Nota", "Actualizó", "Fecha"],
+    "Conteos de caja": ["Fecha", "Contó", "Monto contado", "Según sistema", "Diferencia", "Nota"],
+    "Pagos fijos": ["Concepto", "Monto", "Día del mes", "Grupo", "Nota"],
+    "Balance manual": ["Concepto", "Monto", "Nota", "Actualizó", "Fecha"],
+    "Presupuesto": ["Renglón", "Monto mensual", "Actualizó", "Fecha"],
+    "Cierres de mes": ["Mes", "Cerró", "Fecha", "FIN lleno", "Banco cuadra", "Cargos clasificados", "Caja contada",
+                       "Nota"],
     "Pagos": ["Fecha servicio", "Cliente", "Monto anticipo", "Monto liquidación", "Método de pago", "Registrado",
               "Estado", "Confirmó", "Fecha confirmación", "Notas",
               # columnas que usa la app (van ocultas al final)

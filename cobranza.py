@@ -93,11 +93,24 @@ def es_sabado(s) -> bool:
 
 def es_penalizacion(s) -> bool:
     """Sábado (no se trabaja) con anticipo en el calendario: el cliente canceló o reagendó y el anticipo
-    se queda como penalización, así que SÍ es ingreso. Sin anticipo, el sábado no cuenta."""
-    return es_sabado(s) and bool(s.anticipo)
+    se queda como penalización, así que SÍ es ingreso. Sin anticipo, el sábado no cuenta.
+    Si el evento dice "reagendar/reagendado", el anticipo NO es penalización: pasa al nuevo servicio."""
+    return es_sabado(s) and bool(s.anticipo) and not es_reagendado(s)
+
+
+def es_reagendado(s) -> bool:
+    return "reagend" in f"{getattr(s, 'titulo_original', '')} {getattr(s, 'descripcion', '')}".lower()
+
+
+def es_visita_sin_cobro(s) -> bool:
+    """DET / DETALLES al inicio del título = regreso a corregir detalles de un servicio ya cobrado: no se cobra
+    (Linda, 30-dic-2026)."""
+    return bool(re.match(r"\s*(det|detalles)\b", str(getattr(s, "titulo_original", "") or ""), re.I))
 
 
 def cuenta_como_venta(s) -> bool:
+    if es_visita_sin_cobro(s):
+        return False
     return not es_sabado(s) or es_penalizacion(s)
 
 
@@ -128,7 +141,10 @@ def por_cliente(servicios: list, pagos: list[dict], extras: list[dict], externos
         ext_s = [e for e in extras if e.get("Event ID") == s.event_id]
         pag_s = [p for p in pagos if p.get("Event ID") == s.event_id]
         xt_s = [x for x in externos if x.get("Event ID") == s.event_id]
-        if es_penalizacion(s):              # sábado con anticipo: el anticipo es la venta (penalización)
+        if es_visita_sin_cobro(s):          # DET / DETALLES: regreso a corregir, no se cobra
+            v = 0.0
+            ab = abonado_de(s, pag_s, xt_s)
+        elif es_penalizacion(s):            # sábado con anticipo: el anticipo es la venta (penalización)
             ab = abonado_de(s, [], [])
             v = ab
         elif es_sabado(s):                  # reagendado sin fecha: ni venta ni cobro (ver por_reagendar)
@@ -151,7 +167,8 @@ def por_cliente(servicios: list, pagos: list[dict], extras: list[dict], externos
         g["servicios"].append({"event_id": s.event_id,
                                "fecha": s.inicio.date().isoformat() if s.inicio else "",
                                "tipo": s.tipo_servicio, "venta": v, "cobrado": ab,
-                               "nota": "penalización (sábado)" if es_penalizacion(s)
+                               "nota": "detalles (sin cobro)" if es_visita_sin_cobro(s)
+                               else "penalización (sábado)" if es_penalizacion(s)
                                else "recolección (se cobra al entregar)" if es_recoleccion(s)
                                else "visita de cobro" if es_cobranza(s) else ""})
     out = []

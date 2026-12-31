@@ -37,6 +37,8 @@ import google_api as g
 import negocio
 from agenda import agenda_semanal
 import resultados
+import flujo
+import finanzas
 import rutas
 from firma import recuadro_firma
 from parser_servicios import es_servicio, parsear_evento
@@ -1209,9 +1211,9 @@ def es_duena(usuario: str) -> bool:
 
 # Pantallas que ve cada rol (orden = orden en el menú)
 PANTALLAS = {
-    "dueña": {"📅 Agenda": None, "📊 Resumen": "resumen", "🌐 Global 2026": "global",
-              "📈 Estado de resultados": "resultados", "🎯 Indicadores": "indicadores", "🚐 Plan": "plan",
-              "💰 Cobranza": "cobranza", "🧾 Gastos": "gastos", "📞 Recompra": "recompra",
+    "dueña": {"📅 Agenda": None, "🏠 Tablero": "tablero", "📈 Resultados": "resultados", "💰 Dinero": "dinero",
+              "📒 Balance": "balance", "🎯 Indicadores": "indicadores", "📊 Resumen del mes": "resumen",
+              "🚐 Plan": "plan", "💳 Cobranza": "cobranza", "🧾 Gastos": "gastos", "📞 Recompra": "recompra",
               "🕒 Asistencia": "asistencia"},
     # Sin encargado de operaciones (Ian ya no está), administración también arma el plan de mañana.
     "administración": {"📅 Agenda": None, "🚐 Plan de mañana": "plan", "💰 Cobranza": "cobranza",
@@ -1367,8 +1369,12 @@ def vista_oficina() -> None:
         vista_cobranza(usuario)
     elif vista == "novedades":
         vista_novedades(usuario)
-    elif vista == "global" and es_duena(usuario):
-        vista_global(usuario)
+    elif vista in ("global", "dinero") and es_duena(usuario):
+        vista_dinero(usuario)
+    elif vista == "tablero" and es_duena(usuario):
+        vista_tablero(usuario)
+    elif vista == "balance" and es_duena(usuario):
+        vista_balance(usuario)
     elif vista == "resultados" and es_duena(usuario):
         vista_resultados(usuario)
     elif vista == "indicadores" and es_duena(usuario):
@@ -2194,7 +2200,7 @@ def vista_cobranza(usuario: str) -> None:
     if r["de_mas"] or r["sin_precio"]:
         st.caption(_fechas_visible(f"Cobrado de más que el calendario: {pesos(r['de_mas'])} · "
                    f"Servicios sin precio: {r['sin_precio']} → corrige el precio en el calendario."))
-    sabados = [s for s in servicios if not cobranza.cuenta_como_venta(s)]
+    sabados = [s for s in servicios if cobranza.es_sabado(s) and not cobranza.cuenta_como_venta(s)]
     faltan = len([s for s in servicios if fecha_servicio(s) > hoy() and not cobranza.es_sabado(s)])
     if faltan:
         st.caption(_fechas_visible(f"Faltan {faltan} servicios por hacer este mes (no cuentan todavía)."))
@@ -2320,7 +2326,7 @@ def caja_del_mes(anio: int, mes: int) -> tuple[float, dict]:
             continue
         m = g.numero(r[4])
         total += m
-        c = str(r[2]).strip() or "Sin categoría"
+        c = resultados.categoria_efectiva(r[1], str(r[2]).strip() or "Sin categoría")
         cats[c] = cats.get(c, 0) + m
     return round(total, 2), cats
 
@@ -2340,7 +2346,7 @@ def nomina_del_mes(anio: int, mes: int) -> dict:
 
 def banco_del_mes(anio: int, mes: int) -> dict:
     movs = tabla(conciliacion.HOJA_MOV) if conciliacion.HOJA_MOV in google().pestanas(SHEET_ID) else []
-    entradas, salidas, cats = 0.0, 0.0, {}
+    entradas, salidas, cats, otros = 0.0, 0.0, {}, {}
     for m in movs:
         f = conciliacion._fecha_mov(m.get("Fecha"))
         if not f or (f.year, f.month) != (anio, mes):
@@ -2349,12 +2355,15 @@ def banco_del_mes(anio: int, mes: int) -> dict:
         if m.get("Tipo") == "Abono" and m.get("Estado") != conciliacion.NO_ES_COBRO:
             entradas += x
         elif m.get("Tipo") == "Cargo":
-            c = m.get("Categoría") or "Sin categoría"
-            if c == "Nómina":
+            tipo, c = flujo.clasificar_cargo(m.get("Categoría"), m.get("Contraparte (quién paga / a quién se paga)"))
+            if tipo == "nomina":
                 continue                      # la nómina se cuenta aparte, completa
+            if tipo in ("fuera", "directiva") or c == "Impuestos":
+                otros[c] = otros.get(c, 0) + abs(x)     # no es gasto de operación
+                continue
             salidas += abs(x)
             cats[c] = cats.get(c, 0) + abs(x)
-    return {"entradas": round(entradas, 2), "salidas": round(salidas, 2), "cats": cats}
+    return {"entradas": round(entradas, 2), "salidas": round(salidas, 2), "cats": cats, "otros": otros}
 
 
 # =================================================================== Global 2026 (efectivo y banco del año)
@@ -2406,16 +2415,13 @@ def gastos_preliminares(anio: int, mes: int) -> dict:
         if not f or (f.year, f.month) != (anio, mes) or m.get("Tipo") != "Cargo":
             continue
         x = abs(g.numero(m.get("Importe")))
-        cat = m.get("Categoría") or "Sin categoría"
-        quien = str(m.get("Contraparte (quién paga / a quién se paga)") or "")
-        if cat == "Nómina":
+        tipo, cat = flujo.clasificar_cargo(m.get("Categoría"), m.get("Contraparte (quién paga / a quién se paga)"))
+        if tipo == "nomina":
             nomina_banco += x
-        elif cat == "Impuestos" and re.search(r"imss|infonavit|sipare", quien, re.I):
-            gastos["Carga social"] = gastos.get("Carga social", 0.0) + x
-        elif cat == "Impuestos":
-            gastos["Impuestos"] = gastos.get("Impuestos", 0.0) + x
-        else:
-            gastos["Pagos por banco sin clasificar"] = gastos.get("Pagos por banco sin clasificar", 0.0) + x
+        elif tipo == "fuera":          # préstamos de socias, traspasos, Kibrit: no son gasto
+            continue
+        else:                          # gasto o nómina directiva (resultados lo pone en su renglón)
+            gastos[cat] = gastos.get(cat, 0.0) + x
     # la parte por transferencia de la nómina semanal ya está en "Mano de Obra"; lo demás (aguinaldos,
     # quincenas administrativas) va a nómina administrativa
     extra = max(0.0, nomina_banco - nom["transfer"])
@@ -2427,23 +2433,644 @@ def gastos_preliminares(anio: int, mes: int) -> dict:
 @st.cache_data(ttl=3600, show_spinner=False)
 def datos_resultados(anio: int, mes_actual: int, _dia: str) -> dict:
     fin = resultados.leer_fin(google(), FIN_SHEET_ID, mes_actual)
-    estados = []
+    estados, filas, iva_ant = [], {}, None
     for n, mes in enumerate(resultados.MESES[:mes_actual], start=1):
         d = fin.get(mes)
         if not d:
             continue
         if d["cerrado"]:
-            estados.append(resultados.estado(d["ventas"], d["banbajio"], d["gastos"], mes))
+            estados.append(resultados.estado(d["ventas"], d["banbajio"], d["gastos"], mes,
+                                             iva_banco_anterior=iva_ant))
+            filas[mes] = d["filas"]
         elif n == mes_actual:
             estados.append(resultados.estado(d["ventas"], d["banbajio"], gastos_preliminares(anio, n), mes,
-                                             preliminar=True))
-    return {"estados": estados, "calculado": datetime.now(TZ).strftime("%d/%m/%Y %H:%M")}
+                                             preliminar=True, iva_banco_anterior=iva_ant))
+            filas[mes] = filas_preliminares(anio, n)
+        iva_ant = round(d["banbajio"] * resultados.IVA / (1 + resultados.IVA), 2)
+    return {"estados": estados, "filas": filas, "calculado": datetime.now(TZ).strftime("%d/%m/%Y %H:%M")}
+
+
+def filas_preliminares(anio: int, mes: int) -> list[dict]:
+    """Renglones de Gastos 2026 del mes (para revisar categorías)."""
+    gg = google()
+    pestana = next((p for p in gg.pestanas(GASTOS_SHEET_ID) if p.strip().upper() == MESES_LARGO[mes - 1]), None)
+    if not pestana:
+        return []
+    out = []
+    for r in gg.valores(GASTOS_SHEET_ID, f"'{pestana}'!A3:F1000"):
+        r = list(r) + [""] * 6
+        if str(r[3]).strip().upper() == "SALIDA" and g.numero(r[4]):
+            out.append({"Fecha": r[0], "Concepto": r[1], "Categoría": str(r[2]).strip(), "Monto": g.numero(r[4])})
+    return out
 
 
 def vista_resultados(usuario: str) -> None:
     st.header("📈 Estado de resultados 2026")
-    st.caption(_fechas_visible("Ventas − IVA − costo directo − gastos de operación − impuestos − nómina directiva = lo que queda "
-               "para dividendos. Sale de FIN2026; el mes en curso es preliminar."))
+    vista_estado(usuario)
+
+
+def _saldos_iniciales() -> dict:
+    return global2026.saldos_de_tabla(tabla(global2026.HOJA_SALDOS)
+                                      if global2026.HOJA_SALDOS in google().pestanas(SHEET_ID) else [])
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def datos_banco(anio: int, mes: int, _dia: str) -> dict:
+    movs = tabla(conciliacion.HOJA_MOV) if conciliacion.HOJA_MOV in google().pestanas(SHEET_ID) else []
+    r = flujo.resumen_banco(movs, anio, mes, conciliacion._fecha_mov, g.numero, conciliacion.NO_ES_COBRO)
+    saldos = _saldos_iniciales()
+    cierres = saldos.get("cierres_banbajio") or {}
+    anterior = global2026.MESES[mes - 2] if mes > 1 else None
+    if anterior and anterior in cierres:
+        r["saldo_inicio"], r["saldo_inicio_de"] = cierres[anterior], f"estado de cuenta al cierre de {anterior.lower()}"
+    elif mes == 1:
+        r["saldo_inicio"], r["saldo_inicio_de"] = saldos["banbajio"], "saldo inicial del año"
+    else:
+        r["saldo_inicio"], r["saldo_inicio_de"] = None, ""
+    r["calculado"] = datetime.now(TZ).strftime("%d/%m/%Y %H:%M")
+    return r
+
+
+def _boton_actualizar(clave: str, *limpiar) -> None:
+    if st.button("🔄 Actualizar", key=clave):
+        try:
+            google()._pestanas.clear()
+        except Exception:
+            pass
+        for f in limpiar:
+            f.clear()
+        refrescar()
+
+
+def cargar_global() -> dict | None:
+    try:
+        with st.spinner("Sumando entradas y salidas del año…"):
+            return datos_global(hoy().year, hoy().month, hoy().isoformat())
+    except Exception as e:
+        st.error(_fechas_visible(f"No se pudo leer FIN2026 ({type(e).__name__}). Espera 1 minuto y toca 🔄."))
+        return None
+
+
+def ajustes_banco(r: dict) -> dict:
+    """{MES: diferencia entre el estado de cuenta y lo que dice FIN} para meses con cierre del banco capturado."""
+    out, prev = {}, r.get("saldo_inicial", {}).get("banbajio", 0.0)
+    for f in r.get("filas", []):
+        mes = f["Mes"].split(" ")[0].upper()
+        if f.get("BanBajío según") == "estado de cuenta":
+            out[mes] = round(f["BanBajío acumulado"] - (prev + f["Queda BanBajío"]), 2)
+        prev = f["BanBajío acumulado"]
+    return out
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def conciliacion_banco(anio: int, _dia: str) -> dict:
+    """{MES: diferencia} = estado de cuenta al cierre − (cierre del mes anterior + avisos del banco del mes).
+    Solo meses con los dos cierres capturados y con avisos en Movimientos. Cerca de 0 = no falta ningún movimiento."""
+    movs = tabla(conciliacion.HOJA_MOV) if conciliacion.HOJA_MOV in google().pestanas(SHEET_ID) else []
+    cierres = _saldos_iniciales().get("cierres_banbajio") or {}
+    netos: dict[int, float] = {}
+    for m in movs:
+        f = conciliacion._fecha_mov(m.get("Fecha"))
+        if not f or f.year != anio or m.get("Tipo") not in ("Abono", "Cargo"):
+            continue
+        x = abs(g.numero(m.get("Importe")))
+        netos[f.month] = netos.get(f.month, 0.0) + (x if m.get("Tipo") == "Abono" else -x)
+    out = {}
+    for n, neto in netos.items():
+        mes, ant = global2026.MESES[n - 1], (global2026.MESES[n - 2] if n > 1 else None)
+        if mes in cierres and ant in cierres:
+            out[mes] = round(cierres[mes] - (cierres[ant] + neto), 2)
+    return out
+
+
+def ajuste_banco_de(mes: str) -> float | None:
+    try:
+        return conciliacion_banco(hoy().year, hoy().isoformat()).get(mes.upper())
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def datos_cobranza_meses(anio: int, mes: int, n: int, _dia: str) -> dict:
+    """Por cobrar (sin IVA) de los últimos n meses y cobros esperados de servicios futuros (6 semanas)."""
+    por_cobrar, deudores = 0.0, []
+    pagos, extras, externos = tabla("Pagos"), tabla("Extras servicio"), tabla("Cobros externos")
+    d = date(anio, mes, 1)
+    for _ in range(n):
+        servicios = [parsear_evento(ev, "Servicios CleanTox") for ev in eventos_mes(d.year, d.month) if es_servicio(ev)]
+        hechos = [x for x in servicios if fecha_servicio(x) <= hoy() and cobranza.cuenta_como_venta(x)]
+        cli = cobranza.por_cliente(hechos, pagos, extras, externos)
+        for c in cli:
+            if c["estado"] == "Debe":
+                por_cobrar += c["saldo"]
+                deudores.append({"Mes": MESES_LARGO[d.month - 1].title(), "Cliente": c["cliente"], "Debe (sin IVA)": c["saldo"]})
+        d = (d - timedelta(days=1)).replace(day=1)
+    # servicios futuros: lo que falta por cobrar de cada uno, en su fecha
+    futuros: dict[date, float] = {}
+    fin_ = hoy() + timedelta(days=45)
+    d = hoy().replace(day=1)
+    while d <= fin_:
+        for ev in eventos_mes(d.year, d.month):
+            if not es_servicio(ev):
+                continue
+            x = parsear_evento(ev, "Servicios CleanTox")
+            f = fecha_servicio(x)
+            if not (hoy() < f <= fin_) or not cobranza.cuenta_como_venta(x):
+                continue
+            pagado = (x.anticipo or 0) + sum(p["Monto"] for p in g.pagos_de_evento(pagos, x.event_id))
+            falta = max(0.0, (x.base or 0) - pagado)
+            if falta:
+                futuros[f] = futuros.get(f, 0.0) + falta
+        d = (d + timedelta(days=32)).replace(day=1)
+    return {"por_cobrar": round(por_cobrar, 2), "deudores": deudores, "futuros": futuros}
+
+
+def factor_iva_cobro(estados: list[dict]) -> float:
+    """Cuánto IVA se cobra en promedio sobre el precio sin IVA (solo lo que paga por banco lleva IVA hoy)."""
+    v = sum(e.get("ventas", 0) for e in estados)
+    b = sum(e.get("iva_banco", 0) for e in estados) / (resultados.IVA / (1 + resultados.IVA)) if v else 0
+    return 1 + resultados.IVA * (b / v) if v else 1.16
+
+
+def nomina_semanal_promedio() -> float:
+    n = nomina_del_mes(hoy().year, hoy().month)
+    if not n["semanas"]:
+        a = (hoy().replace(day=1) - timedelta(days=1))
+        n = nomina_del_mes(a.year, a.month)
+    return round(n["total"] / n["semanas"], 2) if n["semanas"] else 0.0
+
+
+def vista_dinero(usuario: str) -> None:
+    st.header("💰 Dinero")
+    vista = st.radio("Ver", ["💸 Flujo de efectivo", "🏦 Banco", "💵 Efectivo", "🔮 Próximas 6 semanas"],
+                     horizontal=True, label_visibility="collapsed", key="dinero_vista")
+    if vista.startswith("💸"):
+        vista_flujo(usuario)
+    elif vista.startswith("🏦"):
+        vista_banco(usuario)
+    elif vista.startswith("💵"):
+        vista_efectivo(usuario)
+    else:
+        vista_proyeccion(usuario)
+
+
+def vista_efectivo(usuario: str) -> None:
+    vista_global(usuario)
+    st.subheader("🧮 Conteo de caja")
+    st.caption(_fechas_visible("Cuenta el efectivo (caja y lo que tengas tú) y regístralo. La app lo compara contra lo que dice "
+               "el sistema. Hazlo cada viernes: así una diferencia se detecta a tiempo."))
+    conteos = tabla_opcional("Conteos de caja")
+    try:
+        sistema = datos_global(hoy().year, hoy().month, hoy().isoformat())["efectivo"]
+    except Exception:
+        sistema = 0.0
+    a, b = st.columns(2)
+    monto = a.number_input("Efectivo contado hoy", min_value=0.0, step=100.0, format="%.2f", key="conteo_monto")
+    nota = b.text_input("Nota (dónde está, quién lo tiene)", key="conteo_nota")
+    if st.button("Guardar conteo", type="primary", key="conteo_btn", disabled=not monto):
+        gg = google()
+        gg.asegurar_tabla(SHEET_ID, "Conteos de caja")
+        gg.agregar(SHEET_ID, "Conteos de caja", {
+            "Fecha": hoy().isoformat(), "Contó": usuario, "Monto contado": round(monto, 2),
+            "Según sistema": round(sistema, 2), "Diferencia": round(monto - sistema, 2), "Nota": nota})
+        refrescar()
+        st.success(_fechas_visible(f"Guardado. Diferencia contra el sistema: {pesos(monto - sistema)}."))
+    if conteos:
+        df = pd.DataFrame(conteos)[["Fecha", "Contó", "Monto contado", "Según sistema", "Diferencia", "Nota"]]
+        for c in ("Monto contado", "Según sistema", "Diferencia"):
+            df[c] = df[c].map(g.numero)
+        st.dataframe(_fechas_visible(df.iloc[::-1]), hide_index=True, width="stretch",
+                     column_config={c: st.column_config.NumberColumn(format="$%.2f")
+                                    for c in ("Monto contado", "Según sistema", "Diferencia")})
+
+
+def vista_proyeccion(usuario: str) -> None:
+    st.caption(_fechas_visible("Cuánto dinero vas a tener cada semana: lo de hoy + lo que falta cobrar de los servicios agendados "
+               "− nómina de cada viernes − pagos fijos del mes. Sirve para ver con tiempo si viene una semana apretada."))
+    r = cargar_resultados()
+    gl = cargar_global()
+    if not r or not gl:
+        return
+    try:
+        cob = datos_cobranza_meses(hoy().year, hoy().month, 1, hoy().isoformat())
+        b = datos_banco(hoy().year, hoy().month, hoy().isoformat())
+    except Exception as e:
+        st.error(_fechas_visible(f"No se pudo leer el calendario o el banco ({type(e).__name__}). Intenta con 🔄."))
+        return
+    ult = [x for x in r["estados"] if not x["preliminar"]][-3:]
+    factor = factor_iva_cobro(ult)
+    cobros = {f: v * factor for f, v in cob["futuros"].items()}
+    prom_sem = (sum(x["ventas_brutas"] for x in ult) / len(ult) * 12 / 52) if ult else 0.0
+    modo = st.radio("Entradas", [f"Agendado o venta promedio ({pesos0(prom_sem)}/semana), lo que sea mayor",
+                                 "Solo lo que ya está agendado"], horizontal=True, key="proy_modo")
+    if modo.startswith("Agendado"):
+        for a_, b2 in finanzas.semanas(hoy(), 6):
+            dias = (b2 - a_).days + 1
+            ag = sum(v for f, v in cobros.items() if a_ <= f <= b2)
+            esperado = prom_sem * dias / 7
+            if esperado > ag:
+                cobros[b2] = cobros.get(b2, 0.0) + (esperado - ag)
+    nom = nomina_semanal_promedio()
+    guardados = [f for f in tabla_opcional("Pagos fijos") if str(f.get("Concepto") or "").strip()]
+    carga = b["detalle"].get("Carga social", 0.0) or next(
+        (x["carga_social"] for x in reversed(r["estados"]) if x.get("carga_social")), 0.0)
+    fijos = guardados or finanzas.pagos_fijos_sugeridos(r["estados"], b["iva_cobrado"], carga)
+    saldo = gl["efectivo"] + gl["banbajio"]
+    filas = finanzas.proyeccion(hoy(), saldo, cobros, nom, fijos)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Hoy (banco + efectivo)", pesos0(saldo))
+    minimo = min(filas, key=lambda x: x["Saldo al final"])
+    c2.metric("Semana más apretada", pesos0(minimo["Saldo al final"]), minimo["Semana"], delta_color="off")
+    c3.metric("Nómina por semana", pesos0(nom))
+    if minimo["Saldo al final"] < nom:
+        st.error(_fechas_visible(f"🔴 En la semana {minimo['Semana']} el dinero quedaría por debajo de una nómina. Adelanta cobros, "
+                 "pide anticipos o mueve algún pago."))
+    st.dataframe(_fechas_visible(pd.DataFrame(filas)), hide_index=True, width="stretch",
+                 column_config={c: st.column_config.NumberColumn(format="$%.0f") for c in ("Entra", "Sale", "Saldo al final")})
+    st.caption(_fechas_visible(f"\"Entra\" = lo que falta cobrar de los servicios del calendario, con IVA donde aplica (×{factor:.3f}); "
+               "si lo agendado es menos que una semana normal, se completa con la venta promedio de los últimos 3 meses. "
+               "No incluye lo que ya te deben de servicios pasados."))
+    with st.expander("✏️ Pagos fijos del mes" + ("" if guardados else " (sugeridos: revísalos y guarda)")):
+        st.caption(_fechas_visible("Lo que pagas cada mes y en qué día. Los sugeridos salen del promedio de los últimos 3 meses."))
+        df = pd.DataFrame(fijos)[["Concepto", "Monto", "Día del mes", "Grupo", "Nota"]]
+        df["Monto"] = df["Monto"].map(g.numero)
+        df["Día del mes"] = df["Día del mes"].map(lambda x: int(g.numero(x) or 1))
+        ed = st.data_editor(df, hide_index=True, width="stretch", num_rows="dynamic", key="fijos_ed",
+                            column_config={"Monto": st.column_config.NumberColumn(format="$%.0f"),
+                                           "Día del mes": st.column_config.NumberColumn(min_value=1, max_value=31)})
+        if st.button("Guardar pagos fijos", key="fijos_btn"):
+            gg = google()
+            gg.asegurar_tabla(SHEET_ID, "Pagos fijos")
+            for f in tabla_opcional("Pagos fijos")[::-1]:
+                gg.actualizar(SHEET_ID, "Pagos fijos", f["_fila"], {"Concepto": "", "Monto": "", "Día del mes": "",
+                                                                     "Grupo": "", "Nota": ""})
+            filas_g = [x for x in ed.to_dict("records") if str(x.get("Concepto") or "").strip()]
+            actuales = tabla_opcional("Pagos fijos")
+            for i, x in enumerate(filas_g):
+                d = {"Concepto": x["Concepto"], "Monto": round(float(x["Monto"] or 0), 2),
+                     "Día del mes": int(x["Día del mes"] or 1), "Grupo": x.get("Grupo") or "", "Nota": x.get("Nota") or ""}
+                if i < len(actuales):
+                    gg.actualizar(SHEET_ID, "Pagos fijos", actuales[i]["_fila"], d)
+                else:
+                    gg.agregar(SHEET_ID, "Pagos fijos", d)
+            refrescar()
+            st.success(_fechas_visible("Pagos fijos guardados."))
+
+
+def datos_panorama() -> dict | None:
+    """Junta lo que necesitan el Tablero y el Balance (todo con caché)."""
+    r, gl = cargar_resultados(), cargar_global()
+    if not r or not gl:
+        return None
+    try:
+        b = datos_banco(hoy().year, hoy().month, hoy().isoformat())
+        cob = datos_cobranza_meses(hoy().year, hoy().month, 3, hoy().isoformat())
+        fut = anticipos_futuros()
+    except Exception as e:
+        st.error(_fechas_visible(f"No se pudo leer el calendario o el banco ({type(e).__name__}). Intenta con 🔄."))
+        return None
+    cerrados = [x for x in r["estados"] if not x["preliminar"]]
+    factor = factor_iva_cobro(cerrados[-3:])
+    carga = b["detalle"].get("Carga social", 0.0) or next(
+        (x["carga_social"] for x in reversed(r["estados"]) if x.get("carga_social")), 0.0)
+    en_curso = next((x for x in r["estados"] if x["preliminar"]), None)
+    nom_mes = (en_curso or (cerrados[-1] if cerrados else {})).get("nomina_total", 0.0)
+    pagado_ag = bool(en_curso and hoy().month == 12 and (en_curso.get("aguinaldo_pagado") or 0) > 0) or (
+        hoy().month == 12 and hoy().day > 20)
+    manual = {str(f.get("Concepto")): f for f in tabla_opcional("Balance manual")}
+    num_o_none = lambda k: (g.numero(manual[k].get("Monto")) if k in manual and str(manual[k].get("Monto")).strip() != ""
+                            else None)
+    banco = gl["banbajio"] if b.get("saldo_inicio") is None else round(b["saldo_inicio"] + b["neto"], 2)
+    comprometido = {
+        "IVA de este mes (se paga el 17 del próximo)": b["iva_cobrado"],
+        "IMSS, INFONAVIT e ISN del mes": carga,
+        "Próxima nómina (viernes)": nomina_semanal_promedio(),
+        "Aguinaldo y prima vacacional acumulados": finanzas.provision_prestaciones(nom_mes, hoy().month, pagado_ag),
+    }
+    return {"r": r, "gl": gl, "b": b, "cob": cob, "fut": fut, "factor": factor, "banco": banco,
+            "efectivo": gl["efectivo"], "comprometido": comprometido, "manual": manual, "num_o_none": num_o_none,
+            "cerrados": cerrados, "en_curso": en_curso}
+
+
+def vista_balance(usuario: str) -> None:
+    st.header("📒 Balance")
+    st.caption(_fechas_visible("Lo que tiene la empresa − lo que debe = lo que vale (patrimonio). Si el patrimonio crece mes con "
+               "mes, el negocio está construyendo algo, aunque un mes salga bajo."))
+    d = datos_panorama()
+    if not d:
+        return
+    nn = d["num_o_none"]
+    tiene = {"BanBajío": d["banco"], "Efectivo": d["efectivo"],
+             "Clientes que deben (últimos 3 meses)": round(d["cob"]["por_cobrar"] * d["factor"], 2),
+             "Equipo y camionetas (valor hoy)": nn("Equipo y camionetas"), "Otros (depósitos, Bankaool…)": nn("Otros activos")}
+    debe = dict(d["comprometido"])
+    debe.pop("Próxima nómina (viernes)", None)          # la semana en curso no se debe todavía
+    debe["Anticipos de clientes (servicios por hacer)"] = round(sum(x["monto"] for x in d["fut"]), 2)
+    debe["Préstamos de socias a la empresa"] = nn("Préstamos de socias")
+    debe["Otras deudas (proveedores, tarjetas)"] = nn("Otras deudas")
+    bal = finanzas.balance(tiene, debe)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Tiene", pesos0(bal["tiene"]))
+    c2.metric("Debe", pesos0(bal["debe"]))
+    c3.metric("Patrimonio", pesos0(bal["patrimonio"]))
+    if bal["faltan"]:
+        st.warning(_fechas_visible("Sin dato todavía: " + ", ".join(bal["faltan"]) + ". Llénalos abajo para que el balance sea completo."))
+    a, b = st.columns(2)
+    a.markdown("**Lo que tiene**")
+    a.dataframe(_fechas_visible(pd.DataFrame([{"Concepto": k, "Monto": v} for k, v in tiene.items()])), hide_index=True,
+                width="stretch", column_config={"Monto": st.column_config.NumberColumn(format="$%.0f")})
+    b.markdown("**Lo que debe**")
+    b.dataframe(_fechas_visible(pd.DataFrame([{"Concepto": k, "Monto": v} for k, v in debe.items()])), hide_index=True,
+                width="stretch", column_config={"Monto": st.column_config.NumberColumn(format="$%.0f")})
+    iva_ef = sum(x.get("iva_efectivo", 0) for x in d["cerrados"])
+    if iva_ef:
+        st.warning(_fechas_visible(f"⚖️ No incluido arriba: IVA de lo cobrado en efectivo en el año ≈ {pesos0(iva_ef)}. Si el SAT lo "
+                   "reclamara, sería una deuda más (con recargos y multas). Revísalo con Janett."))
+    st.caption(_fechas_visible("Clientes que deben: con IVA donde aplica. Aguinaldo acumulado: estimado con 18 días por año de la "
+               "nómina del mes. IVA del mes: 16% de lo cobrado por banco, antes de restar el IVA de tus facturas."))
+    with st.expander("✏️ Datos que solo tú sabes"):
+        campos = [("Préstamos de socias", "¿Cuánto les debe hoy la empresa a ti y a Rosy por préstamos? (0 si nada)"),
+                  ("Equipo y camionetas", "¿Cuánto valdrían hoy las camionetas y máquinas si las vendieras?"),
+                  ("Otras deudas", "Proveedores por pagar, tarjetas, créditos"),
+                  ("Otros activos", "Bankaool, depósitos en garantía, otros")]
+        vals, notas = {}, {}
+        for k, ayuda in campos:
+            x, y = st.columns([1, 2])
+            actual = nn(k)
+            vals[k] = x.number_input(k, value=float(actual or 0.0), step=1000.0, format="%.2f", help=ayuda, key=f"bal_{k}")
+            notas[k] = y.text_input("Nota", value=str(d["manual"].get(k, {}).get("Nota") or ""), key=f"baln_{k}")
+        if st.button("Guardar", type="primary", key="bal_guardar"):
+            ahora = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
+            guardar_filas("Balance manual", [{"Concepto": k, "Monto": round(vals[k], 2), "Nota": notas[k],
+                                              "Actualizó": usuario, "Fecha": ahora} for k, _ in campos], "Concepto")
+            st.success(_fechas_visible("Guardado."))
+            st.rerun()
+
+
+def vista_tablero(usuario: str) -> None:
+    st.header("🏠 Tablero")
+    a, b = st.columns([3, 1])
+    a.caption(_fechas_visible("Todo lo importante en una pantalla. El detalle está en 💰 Dinero, 📈 Resultados y 📒 Balance."))
+    if b.button("🔄 Actualizar", width="stretch", key="tab_act"):
+        try:
+            google()._pestanas.clear()
+        except Exception:
+            pass
+        for f in (datos_resultados, datos_global, datos_banco, datos_cobranza_meses, caja_del_mes, nomina_del_mes,
+                  conciliacion_banco):
+            f.clear()
+        refrescar()
+    d = datos_panorama()
+    if not d:
+        return
+    r, b_ = d["r"], d["b"]
+    dinero = d["banco"] + d["efectivo"]
+    comp = sum(d["comprometido"].values())
+    libre = dinero - comp
+    st.subheader("💵 Dinero")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Hay hoy (banco + efectivo)", pesos0(dinero), f"banco {pesos0(d['banco'])} · efectivo {pesos0(d['efectivo'])}",
+              delta_color="off")
+    c2.metric("Ya está comprometido", pesos0(comp), help="\n".join(f"{k}: {pesos0(v)}" for k, v in d["comprometido"].items()))
+    c3.metric("Dinero libre", pesos0(libre), delta_color="normal" if libre >= 0 else "inverse",
+              delta="disponible" if libre >= 0 else "faltaría")
+    with st.expander("¿Qué está comprometido?"):
+        for k, v in d["comprometido"].items():
+            st.markdown(_fechas_visible(f"- {k}: **{pesos0(v)}**"))
+        st.caption(_fechas_visible("Estimados. El ISR del mes va aparte (pregúntale a Janett)."))
+
+    st.subheader("📈 Ventas y ganancia")
+    pe = resultados.punto_equilibrio([resultados.como_se_declara(x) for x in d["cerrados"][-3:]])
+    en_curso = d["en_curso"]
+    c1, c2, c3 = st.columns(3)
+    if en_curso and pe:
+        dias = calendar_dias(hoy().year, hoy().month)
+        esperado = pe["equilibrio"] * hoy().day / dias
+        c1.metric(f"Venta de {en_curso['mes'].lower()} (con IVA)", pesos0(en_curso["ventas_brutas"]),
+                  f"{en_curso['ventas_brutas'] / pe['equilibrio'] * 100:.0f}% del mínimo", delta_color="off")
+        c1.progress(min(en_curso["ventas_brutas"] / pe["equilibrio"], 1.0) if pe["equilibrio"] else 0.0,
+                    text=f"Mínimo para no perder: {pesos0(pe['equilibrio'])}")
+        if en_curso["ventas_brutas"] < esperado:
+            c1.caption(_fechas_visible(f"Vas abajo del ritmo: al día {hoy().day} deberías llevar {pesos0(esperado)}."))
+    acum = resultados.sumar(d["cerrados"]) if d["cerrados"] else None
+    if acum:
+        mo = acum["util_operacion"] / acum["netas"] * 100 if acum["netas"] else 0
+        c2.metric("Margen de operación del año", f"{mo:.1f}%", pesos0(acum["util_operacion"]), delta_color="off",
+                  help="Lo que gana la operación antes de impuestos y del sueldo de ustedes, contra ventas netas (con ley de IVA).")
+        decl = resultados.como_se_declara(acum)
+        c3.metric("Para dividendos en el año", pesos0(decl["dividendos"]),
+                  f"con IVA de ley: {pesos0(acum['dividendos'])}", delta_color="off",
+                  help="Arriba: como se declara hoy (efectivo sin IVA). Abajo: si todo pagara IVA, como marca la ley.")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Clientes que deben (3 meses)", pesos0(d["cob"]["por_cobrar"] * d["factor"]),
+              f"{len(d['cob']['deudores'])} clientes", delta_color="off")
+    c2.metric("Anticipos de servicios por venir", pesos0(sum(x["monto"] for x in d["fut"])), f"{len(d['fut'])} servicios",
+              delta_color="off")
+    if pe:
+        c3.metric("Venta mínima al mes", pesos0(pe["equilibrio"]), f"promedio real {pesos0(pe['venta_promedio'])}",
+                  delta_color="off", help="Con los últimos 3 meses cerrados, como se declara hoy el IVA.")
+
+    # ---- Alertas
+    st.subheader("🚦 Pendientes")
+    alertas = []
+    if b_["sin_clasificar"]:
+        alertas.append(("🔴", f"{len(b_['sin_clasificar'])} cargo(s) del banco sin categoría", "💰 Dinero → Banco"))
+    if b_.get("sin_leer"):
+        alertas.append(("🔴", f"{b_['sin_leer']} aviso(s) del banco que no se pudieron leer", "Movimientos en Central"))
+    pagos = tabla("Pagos")
+    por_conf = [p for p in pagos if p.get("Estado") in ("Reportado por coordinadora", "Por confirmar")]
+    if por_conf:
+        alertas.append(("🟠", f"{len(por_conf)} pago(s) por confirmar", "💳 Cobranza"))
+    gl = d["gl"]
+    if gl.get("efectivo_evelyn"):
+        alertas.append(("🔴", f"Efectivo en rojo (lo tiene otra persona): {pesos0(gl['efectivo_evelyn'])}", "FIN2026"))
+    if gl.get("efectivo_sin_confirmar"):
+        alertas.append(("🟠", f"Efectivo cobrado sin confirmar (sin color en FIN): {pesos0(gl['efectivo_sin_confirmar'])}",
+                        "FIN2026"))
+    for mes, aj in conciliacion_banco(hoy().year, hoy().isoformat()).items():
+        if abs(aj) > 1000:
+            alertas.append(("🟠", f"{mes.capitalize()}: los avisos del banco no cuadran con el estado de cuenta por "
+                                  f"{pesos0(aj)} (falta registrar algún movimiento)", "Movimientos en Central"))
+    conteos = sorted([f for f in (conciliacion._fecha_mov(x.get("Fecha")) for x in tabla_opcional("Conteos de caja")) if f])
+    if not conteos or (hoy() - conteos[-1]).days > 7:
+        alertas.append(("🟠", "Caja sin contar en los últimos 7 días" if conteos else "Nunca se ha registrado un conteo de caja",
+                        "💰 Dinero → Efectivo"))
+    if hoy().month > 1:
+        mes_ant = global2026.MESES[hoy().month - 2]
+        if mes_ant not in {str(f.get("Mes")).upper() for f in tabla_opcional("Cierres de mes")}:
+            alertas.append(("🟠", f"{mes_ant.capitalize()} no está cerrado", "📈 Resultados → Cierre"))
+    pres = {str(f.get("Renglón")): g.numero(f.get("Monto mensual")) for f in tabla_opcional("Presupuesto")
+            if g.numero(f.get("Monto mensual"))}
+    if en_curso and pres:
+        pasados = [k for k, v in (en_curso["costo"] | en_curso["operacion"]).items() if pres.get(k) and v > pres[k] * 1.05]
+        if pasados:
+            alertas.append(("🟠", "Se pasó el presupuesto en: " + ", ".join(pasados), "📈 Resultados → Presupuesto"))
+    elif not pres:
+        alertas.append(("⚪", "Todavía no hay presupuesto mensual", "📈 Resultados → Presupuesto"))
+    mal = sum(len(resultados.revisar_categorias(fs)) for m, fs in r.get("filas", {}).items()
+              if m in global2026.MESES[max(0, hoy().month - 2):hoy().month])
+    if mal:
+        alertas.append(("⚪", f"{mal} gasto(s) que parecen tener la categoría equivocada (este mes y el pasado)",
+                        "📈 Resultados"))
+    if "Préstamos de socias" not in d["manual"]:
+        alertas.append(("⚪", "Falta el monto de préstamos de socias", "📒 Balance"))
+    if not alertas:
+        st.success(_fechas_visible("✅ Todo en orden."))
+    for icono, texto, donde in alertas:
+        st.markdown(_fechas_visible(f"{icono} {texto} — *{donde}*"))
+    st.caption(_fechas_visible(f"Calculado {r['calculado']}. Los montos son estimados con FIN2026, el banco, Gastos 2026 y el calendario."))
+
+
+def vista_banco(usuario: str) -> None:
+    hoy_ = datetime.now(TZ)
+    _boton_actualizar("banco_act", datos_banco)
+    try:
+        r = datos_banco(hoy_.year, hoy_.month, hoy_.strftime("%Y-%m-%d"))
+    except Exception as e:
+        st.error(_fechas_visible(f"No se pudo leer Movimientos ({type(e).__name__}). Intenta de nuevo con 🔄."))
+        return
+    mes = global2026.MESES[hoy_.month - 1].lower()
+    if r["saldo_inicio"] is None:
+        st.warning(_fechas_visible("Falta el saldo del estado de cuenta del mes pasado. Agrégalo en 🌐 Global 2026 → "
+                   "pestaña \"Saldos iniciales\" (Cuenta: \"BanBajío cierre MES\")."))
+        saldo = None
+    else:
+        saldo = round(r["saldo_inicio"] + r["neto"], 2)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("🏦 Hay en BanBajío (estimado)", pesos0(saldo) if saldo is not None else "—")
+    c2.metric("Entró este mes", pesos0(r["entradas"]))
+    c3.metric("Salió este mes", pesos0(r["salidas_total"]))
+    if r["sin_leer"]:
+        st.warning(_fechas_visible(f"⚠️ {r['sin_leer']} aviso(s) del banco de este mes no se pudieron leer: el saldo "
+                   "puede no ser exacto (Movimientos, Estado \"Formato no reconocido\")."))
+    st.markdown(_fechas_visible(
+        f"**Cómo se calcula:** {pesos(r['saldo_inicio'] or 0)} ({r['saldo_inicio_de']}) + entradas "
+        f"{pesos(r['entradas'])} − salidas {pesos(r['salidas_total'])} = **{pesos(saldo or 0)}**. "
+        "Sale de los avisos de BanBajío; compáralo con tu app del banco."))
+    st.info(_fechas_visible(
+        f"💡 **No todo es tuyo:** de lo que cobraste por banco en {mes}, ≈{pesos0(r['iva_cobrado'])} es IVA que se paga "
+        "al SAT el próximo mes (antes de restar el IVA de tus gastos con factura). El ISR va aparte. Pregúntale a "
+        "Janett el monto exacto."))
+    filas = [{"Concepto": "Cobros de clientes", "Entra": r["cobros"], "Sale": 0.0}]
+    if r["otros"]:
+        filas.append({"Concepto": "Otros depósitos (Amazon, etc.)", "Entra": r["otros"], "Sale": 0.0})
+    for k, v in r["salidas"].items():
+        filas.append({"Concepto": k, "Entra": 0.0, "Sale": v})
+    st.subheader(_fechas_visible(f"Movimientos de {mes}"))
+    st.dataframe(_fechas_visible(pd.DataFrame(filas)), hide_index=True, width="stretch",
+                 column_config={c: st.column_config.NumberColumn(format="$%.2f") for c in ("Entra", "Sale")})
+    with st.expander("Detalle de las salidas por categoría"):
+        st.dataframe(_fechas_visible(pd.DataFrame([{"Categoría": k, "Monto": v} for k, v in r["detalle"].items()])),
+                     hide_index=True, width="stretch",
+                     column_config={"Monto": st.column_config.NumberColumn(format="$%.2f")})
+    if r["sin_clasificar"]:
+        st.error(_fechas_visible(f"🔴 {len(r['sin_clasificar'])} cargo(s) sin clasificar. Ponles categoría en la pestaña "
+                 "Movimientos de Central (columna Categoría) para que el estado de resultados salga bien."))
+        st.dataframe(_fechas_visible(pd.DataFrame(r["sin_clasificar"])), hide_index=True, width="stretch",
+                     column_config={"Importe": st.column_config.NumberColumn(format="$%.2f")})
+    st.caption(_fechas_visible(f"Calculado {r['calculado']}."))
+
+
+def vista_flujo(usuario: str) -> None:
+    hoy_ = datetime.now(TZ)
+    _boton_actualizar("flujo_act", datos_global, datos_banco, caja_del_mes, nomina_del_mes)
+    try:
+        with st.spinner("Sumando entradas y salidas del año…"):
+            r = datos_global(hoy_.year, hoy_.month, hoy_.date().isoformat())
+            b = datos_banco(hoy_.year, hoy_.month, hoy_.strftime("%Y-%m-%d"))
+    except Exception as e:
+        st.error(_fechas_visible(f"No se pudo leer FIN2026 / Movimientos ({type(e).__name__}). Espera 1 minuto y toca 🔄."))
+        return
+    st.caption(_fechas_visible("Flujo de efectivo = cuánto dinero entró y salió de verdad (no lo que ganaste). "
+               "Por eso puede haber dinero aunque el estado de resultados salga en negativo, y al revés."))
+    c1, c2, c3 = st.columns(3)
+    c1.metric("💵 Efectivo (estimado)", pesos0(r["efectivo"]))
+    c2.metric("🏦 BanBajío (estimado)", pesos0(r["banbajio"]))
+    c3.metric("Total", pesos0(r["efectivo"] + r["banbajio"]))
+    filas = []
+    ef0 = r["saldo_inicial"]["efectivo"]
+    ba0 = r["saldo_inicial"]["banbajio"]
+    for f in r["filas"]:
+        entra = f["Ingresos efectivo"] + f["Regreso Kibrit"] + f["Ingresos BanBajío"]
+        sale = f["Gastos efectivo"] + f["Gastos BanBajío"]
+        inicio = ef0 + ba0
+        fin_ = f["Efectivo acumulado"] + f["BanBajío acumulado"]
+        ajuste = round(fin_ - (inicio + entra - sale), 2)
+        filas.append({"Mes": f["Mes"], "Había al empezar": inicio, "Entró": entra, "Salió": sale,
+                      "Diferencia FIN vs banco": ajuste, "Hay al terminar": fin_, "Efectivo": f["Efectivo acumulado"], "BanBajío": f["BanBajío acumulado"]})
+        ef0, ba0 = f["Efectivo acumulado"], f["BanBajío acumulado"]
+    st.subheader("Mes por mes")
+    st.dataframe(_fechas_visible(pd.DataFrame(filas)), hide_index=True, width="stretch",
+                 column_config={c: st.column_config.NumberColumn(format="$%.0f")
+                                for c in ("Había al empezar", "Entró", "Salió", "Diferencia FIN vs banco", "Hay al terminar",
+                                          "Efectivo", "BanBajío")})
+    st.caption(_fechas_visible("\"Entró\" incluye el efectivo que regresa de Kibrit; \"Salió\" incluye la transferencia a "
+               "Kibrit, los impuestos y lo que se pagan las socias. \"Diferencia FIN vs banco\" = lo que de verdad quedó en "
+               "BanBajío (estado de cuenta) contra lo que diría FIN2026. Es normal que no sea cero: FIN anota cada pago en el "
+               "mes del SERVICIO y el banco en el día que llega (anticipos de servicios del mes siguiente, pagos atrasados), "
+               "y FIN no registra préstamos de socias ni depósitos de Amazon."))
+    mes = global2026.MESES[hoy_.month - 1].lower()
+    st.subheader(_fechas_visible(f"¿A dónde se fue el dinero del banco en {mes}?"))
+    filas = [{"Concepto": k, "Monto": v} for k, v in b["salidas"].items()]
+    st.dataframe(_fechas_visible(pd.DataFrame(filas)), hide_index=True, width="stretch",
+                 column_config={"Monto": st.column_config.NumberColumn(format="$%.2f")})
+    if b["sin_clasificar"]:
+        st.error(_fechas_visible(f"🔴 {len(b['sin_clasificar'])} cargo(s) del banco sin clasificar: revísalos en "
+                 "🏦 Cuánto hay en el banco."))
+    st.caption(_fechas_visible("El efectivo es un cálculo con FIN2026 y Gastos 2026: compáralo con tu conteo de caja. Los saldos "
+               "iniciales y los cierres del banco se cambian en 🌐 Global 2026."))
+
+
+def tabla_opcional(nombre: str) -> list[dict]:
+    return tabla(nombre) if nombre in google().pestanas(SHEET_ID) else []
+
+
+def guardar_filas(nombre: str, filas: list[dict], clave: str) -> None:
+    """Escribe/actualiza renglones de una pestaña de Central por su columna clave."""
+    gg = google()
+    gg.asegurar_tabla(SHEET_ID, nombre)
+    actuales = {str(f.get(clave)): f for f in tabla(nombre)}
+    for d in filas:
+        k = str(d.get(clave))
+        if k in actuales:
+            gg.actualizar(SHEET_ID, nombre, actuales[k]["_fila"], d)
+        else:
+            gg.agregar(SHEET_ID, nombre, d)
+    refrescar()
+
+
+def _tabla_html(filas: list, base: float) -> str:
+    html = ['<table style="width:100%;border-collapse:collapse;font-size:0.95rem">']
+    for c, m, tipo in filas:
+        fuerte = tipo in ("total", "subtotal")
+        fondo = "background:#f3efe6;" if tipo == "total" else ""
+        p = f"{m / base * 100:.1f}%" if base else ""
+        color = "color:#b42318;" if m < 0 and fuerte else ""
+        html.append(f'<tr style="{fondo}border-top:1px solid #e5e5e5">'
+                    f'<td style="padding:6px 4px;{"font-weight:700;" if fuerte else ""}">{c.strip()}'
+                    f'<div style="font-size:0.78rem;color:#6b6b6b;font-weight:400;line-height:1.25">'
+                    f'{resultados.explica(c)}</div></td>'
+                    f'<td style="padding:6px 4px;text-align:right;white-space:nowrap;vertical-align:top;'
+                    f'{"font-weight:700;" if fuerte else ""}{color}">{pesos0(m)}</td>'
+                    f'<td style="padding:6px 4px;text-align:right;color:#6b6b6b;vertical-align:top">{p}</td></tr>')
+    html.append("</table>")
+    return "".join(html)
+
+
+def cargar_resultados() -> dict | None:
+    hoy_ = datetime.now(TZ)
+    try:
+        with st.spinner("Leyendo FIN2026…"):
+            return datos_resultados(hoy_.year, hoy_.month, hoy_.strftime("%Y-%m-%d"))
+    except Exception as e:
+        estado_http = getattr(getattr(e, "resp", None), "status", "")
+        st.error(_fechas_visible(f"No se pudo leer FIN2026 ({type(e).__name__} {estado_http}). Intenta de nuevo con 🔄."))
+        return None
+
+
+def vista_estado(usuario: str) -> None:
+    st.caption(_fechas_visible("Ventas − IVA − costo directo − gastos de operación − inversiones − impuestos − nómina directiva = "
+               "lo que queda para dividendos. Sale de FIN2026; el mes en curso es preliminar."))
     a, b = st.columns([3, 1])
     if b.button("🔄 Actualizar", width="stretch", key="res_act"):
         try:
@@ -2451,13 +3078,8 @@ def vista_resultados(usuario: str) -> None:
         except Exception:
             pass
         datos_resultados.clear()
-    hoy = datetime.now(TZ)
-    try:
-        with st.spinner("Leyendo FIN2026…"):
-            r = datos_resultados(hoy.year, hoy.month, hoy.strftime("%Y-%m-%d"))
-    except Exception as e:
-        estado_http = getattr(getattr(e, "resp", None), "status", "")
-        st.error(_fechas_visible(f"No se pudo leer FIN2026 ({type(e).__name__} {estado_http}). Intenta de nuevo con 🔄."))
+    r = cargar_resultados()
+    if not r:
         return
     estados = r["estados"]
     if not estados:
@@ -2468,10 +3090,17 @@ def vista_resultados(usuario: str) -> None:
     opciones = nombres + ["Año acumulado (meses cerrados)"]
     defecto = len(cerrados) - 1 if cerrados else 0
     eleccion = a.selectbox("Periodo", opciones, index=defecto)
+    modo = st.radio("IVA del efectivo", ["Como marca la ley (todo lleva IVA)", "Como se declara hoy (efectivo sin IVA)"],
+                    horizontal=True, key="res_modo_iva")
     if eleccion.startswith("Año"):
         e = resultados.sumar(cerrados, "Acumulado")
+        mes_sel = None
     else:
         e = estados[nombres.index(eleccion)]
+        mes_sel = e["mes"]
+    e_ley = e
+    if modo.startswith("Como se declara"):
+        e = resultados.como_se_declara(e)
     if e["preliminar"]:
         st.warning(_fechas_visible("Mes en curso: los gastos salen de Gastos 2026, la nómina semanal y los cargos del banco. "
                    "Se vuelve definitivo cuando copias los gastos a −" + e["mes"] + "."))
@@ -2486,44 +3115,122 @@ def vista_resultados(usuario: str) -> None:
     c4.metric("Para dividendos", pesos0(e["dividendos"]), pct(e["dividendos"]), delta_color="off",
               help=resultados.explica("Utilidad para dividendos"))
 
-    filas = resultados.tabla(e)
-    html = ['<table style="width:100%;border-collapse:collapse;font-size:0.95rem">']
-    for c, m, tipo in filas:
-        fuerte = tipo in ("total", "subtotal")
-        fondo = "background:#f3efe6;" if tipo == "total" else ""
-        p = f"{m / e['netas'] * 100:.1f}%" if e["netas"] else ""
-        color = "color:#b42318;" if m < 0 and fuerte else ""
-        html.append(f'<tr style="{fondo}border-top:1px solid #e5e5e5">'
-                    f'<td style="padding:6px 4px;{"font-weight:700;" if fuerte else ""}">{c.strip()}'
-                    f'<div style="font-size:0.78rem;color:#6b6b6b;font-weight:400;line-height:1.25">'
-                    f'{resultados.explica(c)}</div></td>'
-                    f'<td style="padding:6px 4px;text-align:right;white-space:nowrap;vertical-align:top;'
-                    f'{"font-weight:700;" if fuerte else ""}{color}">{pesos0(m)}</td>'
-                    f'<td style="padding:6px 4px;text-align:right;color:#6b6b6b;vertical-align:top">{p}</td></tr>')
-    html.append("</table>")
-    st.markdown(_fechas_visible("".join(html)), unsafe_allow_html=True)
+    st.markdown(_fechas_visible(_tabla_html(resultados.tabla(e), e["netas"])), unsafe_allow_html=True)
     st.caption(_fechas_visible("El % es contra ventas netas: de cada $100 que son de CleanTox, cuántos se van en ese concepto."))
-    if e["impuestos_netos"] < 0:
-        st.caption(_fechas_visible(f"Impuestos: pagaste al SAT {pesos0(e['sat'])} y cobraste {pesos0(e['iva'])} de IVA; la "
-                   "diferencia a tu favor sale del IVA acreditable de tus gastos y facturas. Revísalo con Janett."))
-    if e["kibrit"]:
-        st.caption(_fechas_visible(f"Facturas Kibrit del periodo ({pesos0(e['kibrit'])}) no cuentan como gasto: el dinero regresa "
-                   "en efectivo. La comisión sí está en Oficina."))
+    if e_ley.get("iva_efectivo"):
+        st.warning(_fechas_visible(f"⚖️ IVA de lo cobrado en efectivo: {pesos0(e_ley['iva_efectivo'])}. Por ley todo servicio "
+                   "lleva IVA aunque se pague en efectivo; hoy esa parte no se declara. Es una posible deuda con el SAT "
+                   "(contingencia). Revísalo con Janett."))
+    notas = []
+    if e.get("prestaciones_apartadas"):
+        notas.append(f"aguinaldo y prima vacacional apartados {pesos0(e['prestaciones_apartadas'])} (4.9% de la nómina)")
+    if e.get("aguinaldo_pagado"):
+        notas.append(f"aguinaldo pagado {pesos0(e['aguinaldo_pagado'])} (no se vuelve a restar: ya se fue apartando)")
+    if e.get("kibrit"):
+        notas.append(f"Kibrit, préstamos y traspasos {pesos0(e['kibrit'])} (no son gasto)")
+    if notas:
+        st.caption(_fechas_visible("Incluye: " + "; ".join(notas) + "."))
+
+    # ---- Presupuesto contra real
+    pres = {str(f.get("Renglón")): g.numero(f.get("Monto mensual")) for f in tabla_opcional("Presupuesto")
+            if g.numero(f.get("Monto mensual"))}
+    real = dict(e["costo"]) | dict(e["operacion"])
+    meses_div = len(cerrados) if mes_sel is None else 1
+    with st.expander("🎯 Presupuesto contra real" + (" (se pasó en algo)" if any(
+            pres.get(k) and v > pres[k] * meses_div * 1.05 for k, v in real.items()) else "")):
+        if pres:
+            filas = finanzas.presupuesto_vs_real({k: v * meses_div for k, v in pres.items()}, real)
+            st.dataframe(_fechas_visible(pd.DataFrame(filas)), hide_index=True, width="stretch",
+                         column_config={c: st.column_config.NumberColumn(format="$%.0f")
+                                        for c in ("Presupuesto", "Real", "Diferencia")})
+        else:
+            st.caption(_fechas_visible("Todavía no hay presupuesto. Abajo te propongo uno con el promedio de los últimos 3 meses."))
+        ult = cerrados[-3:]
+        prom = {}
+        for x in ult:
+            for k, v in (x["costo"] | x["operacion"]).items():
+                prom[k] = prom.get(k, 0) + v / len(ult)
+        base = pd.DataFrame([{"Renglón": k, "Monto mensual": float(pres.get(k, round(v, -2)))}
+                             for k, v in sorted(prom.items(), key=lambda kv: -kv[1])])
+        st.caption(_fechas_visible("Escribe cuánto quieres gastar al mes en cada renglón y guarda."))
+        editado = st.data_editor(base, hide_index=True, width="stretch", key="pres_ed",
+                                 column_config={"Monto mensual": st.column_config.NumberColumn(format="$%.0f")})
+        if st.button("Guardar presupuesto", key="pres_guardar"):
+            ahora = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
+            guardar_filas("Presupuesto", [{"Renglón": f["Renglón"], "Monto mensual": round(float(f["Monto mensual"] or 0), 2),
+                                           "Actualizó": usuario, "Fecha": ahora} for f in editado.to_dict("records")],
+                          "Renglón")
+            st.success(_fechas_visible("Presupuesto guardado."))
+
+    # ---- Gastos que parecen mal clasificados
+    filas_rev = []
+    for m, fs in r.get("filas", {}).items():
+        if mes_sel is None or m == mes_sel:
+            filas_rev += [dict(x, Mes=m.capitalize()) for x in resultados.revisar_categorias(fs)]
+    if filas_rev:
+        with st.expander(f"🔎 {len(filas_rev)} gasto(s) que parecen tener la categoría equivocada"):
+            st.caption(_fechas_visible("Por el concepto, parecen ir en otra categoría. Corrígelos en FIN2026 (−MES, columna Campo) "
+                       "o en Gastos 2026 si el mes no ha cerrado. La app no cambia nada sola."))
+            st.dataframe(_fechas_visible(pd.DataFrame(filas_rev)[["Mes", "Fecha", "Concepto", "Monto", "Categoría", "Sugerida"]]),
+                         hide_index=True, width="stretch",
+                         column_config={"Monto": st.column_config.NumberColumn(format="$%.2f")})
+
+    seccion_cierre_mes(usuario, estados)
 
     st.subheader("Mes por mes")
     st.caption(_fechas_visible("Margen bruto = cuánto te deja cada $100 vendidos después de pagar el costo de hacer el servicio. "
                "Para dividendos = lo que sobró ese mes después de todo, incluido el sueldo de ustedes."))
+    vista = [resultados.como_se_declara(x) if modo.startswith("Como se declara") else x for x in estados]
     st.dataframe(_fechas_visible(pd.DataFrame([{
         "Mes": n, "Ventas": x["ventas"], "Ventas netas": x["netas"], "Utilidad bruta": x["bruta"],
         "Margen bruto": (x["bruta"] / x["netas"] * 100) if x["netas"] else 0,
         "Gastos operación": x["operacion_total"], "Utilidad operación": x["util_operacion"],
-        "Nómina directiva": x["directiva"], "Para dividendos": x["dividendos"]} for n, x in zip(nombres, estados)])
+        "Inversiones": x["inversion_total"], "Nómina directiva": x["directiva"], "Para dividendos": x["dividendos"]}
+        for n, x in zip(nombres, vista)])
         .style.format({c: "${:,.0f}" for c in ["Ventas", "Ventas netas", "Utilidad bruta", "Gastos operación",
-                                                 "Utilidad operación", "Nómina directiva", "Para dividendos"]}
+                                                 "Utilidad operación", "Inversiones", "Nómina directiva",
+                                                 "Para dividendos"]}
                       | {"Margen bruto": "{:.1f}%"})),
         hide_index=True, width="stretch")
-    st.caption(_fechas_visible(f"Calculado {r['calculado']}. Ventas con IVA según FIN2026; IVA = 16% de lo cobrado en BanBajío."))
+    st.caption(_fechas_visible(f"Calculado {r['calculado']}."))
 
+
+def seccion_cierre_mes(usuario: str, estados: list[dict]) -> None:
+    """Candado de cierre del mes pasado: se palomea y se registra en la pestaña "Cierres de mes"."""
+    hoy_ = datetime.now(TZ)
+    n_ant = hoy_.month - 1
+    if n_ant < 1:
+        return
+    mes_ant = global2026.MESES[n_ant - 1]
+    cierres = {str(f.get("Mes")).upper(): f for f in tabla_opcional("Cierres de mes")}
+    if mes_ant in cierres:
+        c = cierres[mes_ant]
+        st.success(_fechas_visible(f"🔒 {mes_ant.capitalize()} cerrado por {c.get('Cerró')} el {c.get('Fecha')}."))
+        return
+    e = next((x for x in estados if x["mes"] == mes_ant), None)
+    try:
+        b = datos_banco(hoy_.year, n_ant, hoy_.strftime("%Y-%m-%d"))
+        sin_clas = len(b["sin_clasificar"])
+    except Exception:
+        sin_clas = -1
+    ajuste = ajuste_banco_de(mes_ant)
+    conteos = [conciliacion._fecha_mov(f.get("Fecha")) for f in tabla_opcional("Conteos de caja")]
+    ini = date(hoy_.year, n_ant, 25)
+    caja_ok = any(f and ini <= f <= hoy_.date() for f in conteos)
+    lista = finanzas.checklist_cierre(bool(e and not e["preliminar"]), ajuste, max(sin_clas, 0), caja_ok)
+    with st.expander(f"🔓 Cierre de {mes_ant.lower()}: " + ("listo para cerrar" if all(x[1] for x in lista)
+                                                         else f"faltan {sum(not x[1] for x in lista)} paso(s)")):
+        for nombre, ok, ayuda in lista:
+            st.markdown(_fechas_visible(f"{'✅' if ok else '⬜'} **{nombre}**" + ("" if ok else f" — {ayuda}")))
+        nota = st.text_input("Nota (si cierras con algo pendiente, explica por qué)", key="cierre_nota")
+        todo = all(x[1] for x in lista)
+        if st.button(f"🔒 Cerrar {mes_ant.lower()}", key="cierre_btn", disabled=not (todo or nota.strip())):
+            guardar_filas("Cierres de mes", [{
+                "Mes": mes_ant, "Cerró": usuario, "Fecha": hoy_.strftime("%Y-%m-%d %H:%M"),
+                "FIN lleno": "Sí" if lista[0][1] else "No", "Banco cuadra": "Sí" if lista[1][1] else "No",
+                "Cargos clasificados": "Sí" if lista[2][1] else "No", "Caja contada": "Sí" if lista[3][1] else "No",
+                "Nota": nota}], "Mes")
+            st.rerun()
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def datos_indicadores(anio: int, mes_actual: int, _dia: str) -> dict:
@@ -2594,7 +3301,7 @@ def vista_indicadores(usuario: str) -> None:
     st.subheader("⚖️ Punto de equilibrio")
     st.caption(_fechas_visible("Es lo mínimo que necesitas vender al mes para pagar TODO (servicios, sueldos, renta, impuestos y "
                "el sueldo de ustedes) sin ganar ni perder. Abajo de esa cifra el negocio pierde ese mes."))
-    ult = cerrados[-3:]
+    ult = [resultados.como_se_declara(x) for x in cerrados[-3:]]
     pe = resultados.punto_equilibrio(ult)
     if pe:
         st.caption(_fechas_visible(f"Con los últimos {pe['meses']} meses cerrados: margen bruto {pe['margen_bruto']}%, gastos de "
@@ -2616,6 +3323,41 @@ def vista_indicadores(usuario: str) -> None:
             st.progress(min(avance / 100, 1.0),
                         text=f"{en_curso['mes'].capitalize()}: llevas {pesos0(en_curso['ventas'])} "
                              f"({avance:.0f}% del mínimo) al día {hoy.day} de {dias}")
+
+    # ---- Por tipo de servicio y por quién atendió
+    st.subheader("🧽 Qué vende más (2026, meses cerrados)")
+    conc, ate = {}, {}
+    for mes_k, m in v26.items():
+        if mes_k not in meses_c:          # solo meses cerrados, para comparar contra el costo del proveedor
+            continue
+        for k, (t, n) in m.get("por_concepto", {}).items():
+            x = conc.setdefault(k, [0.0, 0]); x[0] += t; x[1] += n
+        for k, (t, n) in m.get("por_atendio", {}).items():
+            x = ate.setdefault(k, [0.0, 0]); x[0] += t; x[1] += n
+    if conc:
+        tot_v = sum(t for t, _ in conc.values()) or 1
+        acum = resultados.sumar(cerrados) if cerrados else {"costo": {}}
+        costo_prov = {"Tapetes (TAP)": acum["costo"].get("Tapetes (Felipe)", 0.0),
+                      "Pulido de mármol": acum["costo"].get("Pulido de mármol", 0.0)}
+        filas_c = []
+        for k, (t, n) in sorted(conc.items(), key=lambda kv: -kv[1][0]):
+            fila = {"Servicio": k, "Ventas": t, "% de la venta": t / tot_v * 100, "Servicios": n,
+                    "Ticket promedio": t / n if n else 0}
+            if k in costo_prov:
+                neto = t / 1.16
+                fila["Lo que queda tras pagar al proveedor"] = neto - costo_prov[k]
+            filas_c.append(fila)
+        st.caption(_fechas_visible("Por la columna Concepto de FIN2026. En tapetes y pulido se resta lo que se le paga al proveedor "
+                   "(Felipe / Isidro) para ver cuánto le queda a CleanTox (sin IVA, antes de camioneta y oficina)."))
+        st.dataframe(_fechas_visible(pd.DataFrame(filas_c).style.format(
+            {"Ventas": "${:,.0f}", "% de la venta": "{:.1f}%", "Servicios": "{:,.0f}", "Ticket promedio": "${:,.0f}",
+             "Lo que queda tras pagar al proveedor": "${:,.0f}"}, na_rep="")), hide_index=True, width="stretch")
+    if ate:
+        st.caption(_fechas_visible("Por quién atendió al cliente (columna Atendió de FIN2026)."))
+        st.dataframe(_fechas_visible(pd.DataFrame([{"Atendió": k, "Ventas": t, "Servicios": n, "Ticket promedio": t / n if n else 0}
+                                                   for k, (t, n) in sorted(ate.items(), key=lambda kv: -kv[1][0])])
+                                     .style.format({"Ventas": "${:,.0f}", "Servicios": "{:,.0f}", "Ticket promedio": "${:,.0f}"})),
+                     hide_index=True, width="stretch")
 
     # ---- Fuente de los clientes y marketing
     st.subheader("📣 De dónde vienen las ventas (2026)")
@@ -2864,25 +3606,29 @@ def vista_resumen(usuario: str) -> None:
     efectivo, cats_ef = caja_del_mes(mes.year, mes.month)
     banco = banco_del_mes(mes.year, mes.month)
     nom = nomina_del_mes(mes.year, mes.month)
+    no_op = {c: v for c, v in cats_ef.items() if resultados.renglon_de(c)[0] in ("directiva", "fuera", "impuestos")}
+    efectivo = round(efectivo - sum(no_op.values()), 2)
+    cats_ef = {c: v for c, v in cats_ef.items() if c not in no_op}
+    banco.setdefault("otros", {})
+    for c, v in no_op.items():
+        banco["otros"][f"{c} (efectivo)"] = v
     gastos = efectivo + banco["salidas"]
-    resultado = r["venta"] - gastos - nom["total"]
 
     a, b = st.columns(2)
     a.metric("Venta (sin IVA)", pesos0(r["venta"]), f"{len(hechos)} servicios hechos", delta_color="off")
     b.metric("Cobrado (sin IVA)", pesos0(r["cobrado"]), f"falta {pesos0(r['por_cobrar'])}", delta_color="off")
     a, b = st.columns(2)
-    a.metric("Gastos", pesos0(gastos), f"efectivo {pesos0(efectivo)} · banco {pesos0(banco['salidas'])}",
+    a.metric("Gastos de operación", pesos0(gastos), f"efectivo {pesos0(efectivo)} · banco {pesos0(banco['salidas'])}",
              delta_color="off")
     b.metric("Nómina", pesos0(nom["total"]), f"{nom['semanas']} semanas", delta_color="off")
-    st.metric("Resultado aproximado", pesos0(resultado),
-              f"{(resultado / r['venta'] * 100):.0f}% de la venta" if r["venta"] else None,
-              delta_color="normal" if resultado >= 0 else "inverse")
+    st.caption(_fechas_visible("La ganancia del mes está en 📈 Resultados y el dinero disponible en 💰 Dinero. Aquí solo va la "
+               "operación del mes."))
     if agendado > r["venta"]:
         st.caption(_fechas_visible(f"Con lo que falta por hacer este mes, la venta agendada es {pesos0(agendado)}."))
     if mes == hoy().replace(day=1):
         mostrar_anticipos_futuros()
-    st.caption(_fechas_visible("Es un resumen administrativo, no fiscal: la venta es por servicio hecho (sin IVA); los gastos salen "
-               "de Gastos 2026 (efectivo) y de los cargos de BanBajío (sin nómina); la nómina, de Nomina 2026."))
+    st.caption(_fechas_visible("La venta es por servicio hecho (sin IVA); los gastos salen de Gastos 2026 (efectivo) y de los "
+               "cargos de BanBajío de operación (sin nómina, impuestos, sueldo de socias, préstamos ni Kibrit)."))
 
     with st.expander("Gastos por categoría"):
         todas = dict(cats_ef)
@@ -2897,8 +3643,11 @@ def vista_resumen(usuario: str) -> None:
     with st.expander("Banco del mes"):
         a, b = st.columns(2)
         a.metric("Depósitos", pesos0(banco["entradas"]))
-        b.metric("Cargos (sin nómina)", pesos0(banco["salidas"]))
-        st.caption(_fechas_visible("Los depósitos incluyen IVA; la venta de arriba no."))
+        b.metric("Cargos de operación", pesos0(banco["salidas"]))
+        if banco.get("otros"):
+            st.caption(_fechas_visible("Salieron también (no son gasto de operación): " + ", ".join(
+                f"{k} {pesos0(v)}" for k, v in banco["otros"].items()) + "."))
+        st.caption(_fechas_visible("Los depósitos incluyen IVA; la venta de arriba no. Sin nómina (va abajo)."))
     with st.expander("Nómina del mes"):
         a, b = st.columns(2)
         a.metric("Por transferencia", pesos0(nom["transfer"]))
