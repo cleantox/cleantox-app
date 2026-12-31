@@ -31,20 +31,42 @@ SALDO_INICIAL = {"efectivo": 222_809.39, "banbajio": 20_889.01}
 HOJA_SALDOS = "Saldos iniciales"
 
 
-def saldos_de_tabla(filas: list[dict]) -> dict:
-    """Pestaña "Saldos iniciales" (Cuenta | Monto | Nota). Lo que no esté ahí queda con SALDO_INICIAL."""
-    out = dict(SALDO_INICIAL)
+def _anio_de(texto: str) -> int | None:
+    import re
+    m = re.search(r"\b(20\d\d)\b", str(texto or ""))
+    return int(m.group(1)) if m else None
+
+
+def saldos_de_tabla(filas: list[dict], anio: int = 2026, inicial: dict | None = None) -> dict:
+    """Pestaña "Saldos iniciales" (Cuenta | Monto | Nota).
+
+    2026: los renglones sin año ("Efectivo", "BanBajío", "BanBajío cierre NOVIEMBRE") o con "2026".
+    Otros años: solo los renglones con ese año ("Efectivo inicial 2027", "BanBajío cierre ENERO 2027").
+    El "BanBajío cierre DICIEMBRE" del año anterior queda en "cierre_anterior" (sirve para cuadrar enero).
+    `inicial` = saldos por defecto de ese año (los renglones capturados mandan sobre ellos)."""
+    out = dict(SALDO_INICIAL) if anio == 2026 else {}      # otros años: lo pone quien llama (ver la app)
+    out.update(inicial or {})
+    cierres = {}
     for f in filas:
         cuenta = _norm(f.get("Cuenta"))
+        a = _anio_de(cuenta) or 2026
+        if "bajio" in cuenta and "cierre" in cuenta:      # "BanBajío cierre NOVIEMBRE" = estado de cuenta
+            mes = next((m for m in MESES if _norm(m) in cuenta), None)
+            if mes and a == anio:
+                cierres[mes] = _num(f.get("Monto"))
+            elif mes == "DICIEMBRE" and a == anio - 1:
+                out["cierre_anterior"] = _num(f.get("Monto"))
+            continue
+        if a != anio:
+            continue
         if "efectivo" in cuenta:
             out["efectivo"] = _num(f.get("Monto"))
-        elif "bajio" in cuenta and "cierre" in cuenta:      # "BanBajío cierre NOVIEMBRE" = estado de cuenta
-            mes = next((m for m in MESES if _norm(m) in cuenta), None)
-            if mes:
-                out.setdefault("cierres_banbajio", {})[mes] = _num(f.get("Monto"))
         elif "bajio" in cuenta:
             out["banbajio"] = _num(f.get("Monto"))
+    if cierres:
+        out["cierres_banbajio"] = cierres
     return out
+
 
 VERDE, MORADO, ROJO = (0.0, 1.0, 0.0), (0.6, 0.0, 1.0), (1.0, 0.0, 0.0)
 
@@ -139,7 +161,7 @@ def calcular(meses: list[dict], saldo_inicial: dict | None = None) -> dict:
         cierre = (s0.get("cierres_banbajio") or {}).get(m["mes"])
         if cierre is not None:          # mes con estado de cuenta: manda el banco
             ban = cierre
-        filas.append({"Mes": m["mes"].capitalize() + (" (en curso)" if m.get("estimado") else ""),
+        filas.append({"Mes": m["mes"].capitalize() + (" (preliminar)" if m.get("estimado") else ""),
                       "Ingresos efectivo": i["efectivo"] + i["bankaool"], "Regreso Kibrit": k,
                       "Gastos efectivo": sale_efe, "Queda efectivo": round(entra_efe - sale_efe, 2),
                       "Ingresos BanBajío": i["banbajio"], "Gastos BanBajío": g["banbajio"],
@@ -160,8 +182,9 @@ def _col_letra(i: int) -> str:
     return chr(ord("A") + i)
 
 
-def leer(gg, fin_id: str, hasta_mes: int, gastos_mes_corriente, saldo_inicial: dict | None = None) -> dict:
-    """Lee FIN2026 de enero a `hasta_mes`. `gastos_mes_corriente(n_mes)` da {"efectivo","banbajio","bankaool"}
+def leer(gg, fin_id: str, hasta_mes: int, gastos_mes_corriente, saldo_inicial: dict | None = None,
+         anio: int = 2026) -> dict:
+    """Lee FIN del año de enero a `hasta_mes`. `gastos_mes_corriente(n_mes)` da {"efectivo","banbajio","bankaool"}
     para un mes cuya −MES todavía está vacía. Todas las lecturas van en 2 llamadas a Google (para no topar el
     límite de lecturas por minuto)."""
     tabs = gg.pestanas(fin_id)
@@ -203,7 +226,7 @@ def leer(gg, fin_id: str, hasta_mes: int, gastos_mes_corriente, saldo_inicial: d
         vacia = ("", ())
         filas_color = [[fila[0], vacia, vacia, vacia] for fila in celdas.get(f"+{mes}", []) if fila]
         color = efectivo_por_color(filas_color)
-        if not color["manos"] and not color["evelyn"]:          # mes sin colores (ene, feb): todo en manos
+        if anio == 2026 and not color["manos"] and not color["evelyn"]:   # ene y feb 2026 sin colores: en manos
             color = {"manos": color["sin_confirmar"], "evelyn": 0.0, "sin_confirmar": 0.0}
         meses.append({"mes": mes, "ingresos": ing, "gastos": gas, "traspaso": traspaso, "estimado": estimado,
                       "color": color})

@@ -1,12 +1,12 @@
 """
-Nómina para CleanTox Central (etapa A): lee el archivo "Nomina 2026" (una pestaña por mes, una
+Nómina para CleanTox Central (etapa A): lee el archivo "Nomina AÑO" (una pestaña por mes, una
 columna-bloque por semana de viernes a jueves) y arma la pestaña "Nómina" de CleanTox Central:
 
 - un renglón por persona y semana: días, percepciones, descuentos, neto, transferencia, efectivo;
 - un resumen por semana con el cargo de nómina de BanBajío (pestaña Movimientos) para cuadrar la
   parte por transferencia.
 
-Nomina 2026 se sigue llenando igual; esto solo lee. Las fórmulas del archivo no se tocan.
+Nomina 2026 / Nomina 2027 se siguen llenando igual; esto solo lee. Las fórmulas del archivo no se tocan.
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ def armar(renglones: list[dict], movimientos: list[dict]) -> list[list]:
         s["total"] += r["Total nómina"]
         s["transfer"] += r["Transferencia"]
         s["efectivo"] += r["Efectivo entregado"]
-    filas = [["RESUMEN POR SEMANA (se actualiza solo desde 'Nomina 2026'; no editar aquí)"],
+    filas = [["RESUMEN POR SEMANA (se actualiza solo desde el archivo de nómina del año; no editar aquí)"],
              ["Mes", "Semana", "Personas", "Total nómina", "Por transferencia", "Efectivo entregado",
               "Cargo en BanBajío"]]
     for (mes, sem), s in resumen.items():
@@ -109,17 +109,31 @@ def armar(renglones: list[dict], movimientos: list[dict]) -> list[list]:
     return filas
 
 
-def actualizar(gg, nomina_id: str, central_id: str, meses: list[str] | None = None) -> int:
-    """Lee las pestañas de meses de Nomina 2026 y reescribe la pestaña Nómina de Central."""
-    pestanas = gg.pestanas(nomina_id)
+def archivos_recientes(archivos, hoy) -> list[tuple[int, str]]:
+    """[(año, id)] de los archivos de nómina a leer: el del año en curso y, en enero y febrero, también el
+    del año anterior (para que no desaparezca diciembre de la pestaña Nómina de Central)."""
+    anios = [hoy.year - 1, hoy.year] if hoy.month <= 2 else [hoy.year]
+    return [(a, archivos.id_de("nomina", a)) for a in anios if archivos.hay("nomina", a)]
+
+
+def actualizar(gg, nomina_ids, central_id: str, meses: list[str] | None = None) -> int:
+    """Lee las pestañas de meses de Nomina AÑO y reescribe la pestaña Nómina de Central.
+    nomina_ids = id de un archivo, o [(año, id), …] para leer varios años (el mes lleva el año)."""
+    lista = [(None, nomina_ids)] if isinstance(nomina_ids, str) else list(nomina_ids)
     renglones = []
-    for mes in MESES:
-        if meses and mes not in meses:
-            continue
-        real = next((p for p in pestanas if p.strip().upper() == mes), None)
-        if not real:
-            continue
-        renglones += semanas_de_pestana(gg.valores(nomina_id, f"'{real}'!A1:CZ80"), mes)
+    for anio, nid in lista:
+        pestanas = gg.pestanas(nid)
+        for mes in MESES:
+            if meses and mes not in meses:
+                continue
+            real = next((p for p in pestanas if p.strip().upper() == mes), None)
+            if not real:
+                continue
+            rs = semanas_de_pestana(gg.valores(nid, f"'{real}'!A1:CZ80"), mes)
+            if anio:
+                for r in rs:
+                    r["Mes"] = f"{r['Mes']} {anio}"
+            renglones += rs
     movs = gg.leer_tabla(central_id, "Movimientos") if "Movimientos" in gg.pestanas(central_id) else []
     gg.escribir_pestana(central_id, HOJA, armar(renglones, movs))
     return len(renglones)

@@ -216,8 +216,8 @@ def bodega_de(config: list[dict]) -> tuple[float, float] | None:
     return (la, lo) if la is not None and lo is not None else None
 
 
-# ------------------------------------------------------------------ pasar a "Nomina 2026"
-# En Nomina 2026 cada mes es una pestaña; cada semana es un bloque de columnas "Viernes N … Jueves N".
+# ------------------------------------------------------------------ pasar a "Nomina AÑO"
+# En Nomina 2026 / Nomina 2027 cada mes es una pestaña; cada semana es un bloque de columnas "Viernes N … Jueves N".
 # Cada día trabajado lleva el sueldo del día; el día que no se paga queda vacío; sábado y domingo
 # llevan "N/A" (o el sueldo, para quien cobra los 7 días: choferes y oficina).
 
@@ -401,8 +401,23 @@ def plan_nomina(filas: list[list], viernes: date, registros: list[dict], persona
                         "total": round(total, 2)})
     sin_renglon = [p for p in personas if p not in {r["persona"] for r in resumen}]
     for p in sin_renglon:
-        avisos.append(f"{p}: checa en la app pero no tiene renglón en Nomina 2026.")
+        avisos.append(f"{p}: checa en la app pero no tiene renglón en la nómina de ese mes.")
     return {"error": "", "celdas": celdas, "avisos": avisos, "resumen": resumen}
+
+
+def pestanas_con_anio(viernes: date) -> list[tuple[int, str]]:
+    """Igual que pestanas_para, con el año del archivo (Nomina 2026, Nomina 2027…): [(año, "ENERO"), …]."""
+    jueves = viernes + timedelta(days=6)
+    out = [(jueves.year, MESES_NOMINA[jueves.month - 1])]
+    if (viernes.year, MESES_NOMINA[viernes.month - 1]) not in out:
+        out.append((viernes.year, MESES_NOMINA[viernes.month - 1]))
+    return out
+
+
+def mes_anterior(anio: int, mes: str) -> tuple[int, str]:
+    """(2027, "ENERO") -> (2026, "DICIEMBRE"): el sueldo de la primera semana del año sale del archivo anterior."""
+    i = MESES_NOMINA.index(mes)
+    return (anio - 1, "DICIEMBRE") if i == 0 else (anio, MESES_NOMINA[i - 1])
 
 
 def pestanas_para(viernes: date) -> list[str]:

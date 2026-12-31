@@ -106,7 +106,7 @@ def balance(tiene: dict, debe: dict) -> dict:
 def checklist_cierre(fin_lleno: bool, ajuste_banco: float | None, sin_clasificar: int, caja_contada: bool,
                      tolerancia: float = 1000.0) -> list[tuple[str, bool, str]]:
     return [
-        ("FIN2026: pestaña −MES llena", fin_lleno, "Copia todos los gastos del mes a −MES."),
+        ("FIN: pestaña −MES llena", fin_lleno, "Copia todos los gastos del mes a −MES."),
         ("Avisos del banco cuadran con el estado de cuenta", ajuste_banco is not None and abs(ajuste_banco) <= tolerancia,
          "Diferencia: " + (f"${ajuste_banco:,.0f} (falta registrar algún movimiento en Movimientos)"
                            if ajuste_banco is not None else "captura el saldo del estado de cuenta en 🌐 Saldos iniciales")),

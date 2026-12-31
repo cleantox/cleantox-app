@@ -33,6 +33,7 @@ import novedades
 import dotacion
 import enlaces
 import global2026
+import archivos
 import google_api as g
 import negocio
 from agenda import agenda_semanal
@@ -78,8 +79,8 @@ SHEET_ID = cfg("SHEET_ID")
 SERVICIOS_SHEET_ID = cfg("SERVICIOS_SHEET_ID", "")
 FOTOS_FOLDER_ID = cfg("FOTOS_FOLDER_ID", "")
 CIERRES_FOLDER_ID = cfg("CIERRES_FOLDER_ID", "")
-GASTOS_SHEET_ID = cfg("GASTOS_SHEET_ID", "1Dq-oa5CzEugZezQGTjDAEyo6GDLqX2LNsCFuEddiiDE")    # "Gastos 2026" (caja)
-NOMINA_SHEET_ID = cfg("NOMINA_SHEET_ID", "1X-i5kpwc4cMOdHrLRLlCyL3Zq3EDeAAQRcE7XOu8LhM")   # "Nomina 2026"
+# FIN, Gastos (caja chica) y Nómina: un archivo por año (ver archivos.py). Los secretos viejos valen para 2026.
+archivos.configurar(cfg)
 # Cuentas que ya no reciben avisos ni aprueban (p. ej. personal de baja o ausente). Se quitan aunque sigan en los secrets.
 INACTIVOS = {a.lower().strip() for a in cfg("CORREOS_INACTIVOS", ["rrhh@cleantox.mx"])}
 
@@ -106,16 +107,16 @@ RRHH = [a.lower().strip() for a in cfg("RRHH", ["rrhh@cleantox.mx"])]
 LIMITE_GASTO = float(cfg("LIMITE_GASTO_SIN_DUENA", 600))
 # Quién puede corregir el MONTO de un gasto ya registrado (además de las dueñas). Linda, 30-dic-2026: Viri.
 CORRIGEN_MONTOS = [a.lower().strip() for a in cfg("CORRIGEN_MONTOS", ["operaciones@cleantox.mx"])]     # gastos mayores los aprueba una dueña
-# Categorías de gasto = las mismas de FIN2026 (pestaña Datos, columna B, la lista de "Campo" en -MES).
-# Se leen de ahí; si FIN2026 no responde, se usa esta copia.
-FIN_SHEET_ID = cfg("FIN_SHEET_ID", "1h9zFaFOba3sh4v2UHvTXALBRuTnJcrFXJAVCEEYlOYo")
-FIN2025_SHEET_ID = cfg("FIN2025_SHEET_ID", "1J5h-n4RilD3YABIdoa2zhyDT2Yo7cysRdwhoDXtFeZI")
+# Categorías de gasto = las mismas de FIN del año (pestaña Datos, columna B, la lista de "Campo" en -MES).
+# Se leen de ahí; si FIN no responde, se usa esta copia.
 ALMACEN = almacen.desde_config(cfg)          # app de almacén de Mitzi; sin ALMACEN_API_KEY queda apagada
 ALMACEN_APP_URL = cfg("ALMACEN_APP_URL", almacen.URL_APP)
-CATEGORIAS_GASTO = ["Adquisición de equipo", "Carga social", "Contador", "Extraordinarios", "Facturas",
-                    "Gastos de oficina", "Gestiones vehículares", "Insumos", "Lavado de tapetes", "Mano de Obra",
+CATEGORIAS_GASTO = ["Adquisición de equipo", "Aguinaldo", "Carga social", "Contador", "Devoluciones a clientes",
+                    "Extraordinarios", "Facturas", "Gastos de oficina", "Gestiones vehículares", "Impuestos",
+                    "Insumos", "Inversión en tecnología", "Lavado de tapetes", "Mano de Obra",
                     "Mantenimiento de equipo", "Mkt Digital", "Nómina administrativos", "Nómina directiva",
-                    "Reparación camionetas", "Transporte", "Viáticos"]
+                    "Préstamo socias", "Pulido de mármol", "Reparación camionetas", "Transporte",
+                    "Traspaso entre cuentas", "Viáticos"]
 
 LINK_SECRET = cfg("LINK_SECRET")
 RESENAS_URL = cfg("RESENAS_URL", "https://g.page/r/CRP6kdFQDYbWEBM/review")
@@ -151,6 +152,40 @@ def md(texto) -> str:
 
 def hoy() -> date:
     return datetime.now(TZ).date()
+
+
+def fin_id(anio: int) -> str:
+    return archivos.id_de("fin", anio)
+
+
+def gastos_id(anio: int) -> str:
+    return archivos.id_de("gastos", anio)
+
+
+def nomina_id(anio: int) -> str:
+    return archivos.id_de("nomina", anio)
+
+
+def anio_vista() -> int:
+    """Año que la dueña está viendo en Resultados / Dinero / Balance / Indicadores (por defecto, el actual)."""
+    a = st.session_state.get("anio_vista") if st.session_state.get("_con_anio") else None
+    return int(a) if a else hoy().year
+
+
+def mes_vista() -> int:
+    """Mes hasta donde se ve: el actual si es este año; diciembre si es un año pasado."""
+    return hoy().month if anio_vista() == hoy().year else 12
+
+
+def selector_anio() -> None:
+    """En enero (y después) deja ver el año anterior completo. Solo aparece si hay más de un año."""
+    opciones = archivos.anios("fin", 2026, hoy().year)
+    if len(opciones) < 2:
+        return
+    if st.session_state.get("anio_vista") not in opciones:
+        st.session_state["anio_vista"] = hoy().year
+    st.sidebar.radio("Año", opciones, key="anio_vista", horizontal=True,
+                     help="Para ver el cierre del año pasado. Agenda, cobranza y avisos siempre son de hoy.")
 
 
 def ahora_iso() -> str:
@@ -270,10 +305,11 @@ def extras_lista() -> list[dict]:
 def recontactar() -> list[dict]:
     gg = google()
     h = []
-    try:                                    # FIN2026 (+ENERO … +DICIEMBRE). SERVICIOS2026 ya no se usa.
-        h += negocio.historial_fin(gg, FIN_SHEET_ID)
-    except Exception:
-        pass
+    for a in archivos.anios("fin", 2026, hoy().year):      # FIN2026, FIN2027… (+ENERO … +DICIEMBRE)
+        try:
+            h += negocio.historial_fin(gg, fin_id(a))
+        except Exception:
+            pass
     h += negocio.historial_calendario(gg, CALENDAR_ID, hoy() - timedelta(days=760), hoy() + timedelta(days=1))
     prox = negocio.historial_calendario(gg, CALENDAR_ID, hoy() + timedelta(days=1), hoy() + timedelta(days=370))
     futuros = {x["tel"] for x in prox if x["tel"]}
@@ -1323,8 +1359,8 @@ def vista_oficina() -> None:
             st.link_button("Abrir hoja CleanTox Central", f"https://docs.google.com/spreadsheets/d/{SHEET_ID}",
                            width="stretch")
             if st.button("💼 Actualizar nómina en Central", width="stretch"):
-                with st.spinner("Leyendo Nomina 2026…"):
-                    n = nomina.actualizar(google(), NOMINA_SHEET_ID, SHEET_ID)
+                with st.spinner("Leyendo la nómina…"):
+                    n = nomina.actualizar(google(), nomina.archivos_recientes(archivos, hoy()), SHEET_ID)
                 st.success(_fechas_visible(f"Listo: {n} renglones en la pestaña 'Nómina'."))
             if ALMACEN.activo and st.button("📦 Traer compras de almacén", width="stretch"):
                 try:
@@ -1359,6 +1395,9 @@ def vista_oficina() -> None:
     if acceso_almacen and (mi_rol == "almacen" or vista == "almacen"):
         almacen_pruebas.mostrar()
         return
+    st.session_state["_con_anio"] = vista in ("global", "dinero", "resultados", "indicadores") and es_duena(usuario)
+    if st.session_state["_con_anio"]:
+        selector_anio()
     if qp.get("ver"):
         ficha(qp["ver"], usuario)
     elif vista == "recompra":
@@ -2314,13 +2353,16 @@ MESES_LARGO = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "
 
 @st.cache_data(ttl=900, max_entries=6, show_spinner=False)
 def caja_del_mes(anio: int, mes: int) -> tuple[float, dict]:
-    """Salidas de efectivo del mes en Gastos 2026 (pestaña del mes). Devuelve (total, por categoría)."""
+    """Salidas de efectivo del mes en Gastos del año (pestaña del mes). Devuelve (total, por categoría)."""
     gg = google()
-    pestana = next((p for p in gg.pestanas(GASTOS_SHEET_ID) if p.strip().upper() == MESES_LARGO[mes - 1]), None)
+    if not archivos.hay("gastos", anio):
+        return 0.0, {}
+    gid = gastos_id(anio)
+    pestana = next((p for p in gg.pestanas(gid) if p.strip().upper() == MESES_LARGO[mes - 1]), None)
     if not pestana:
         return 0.0, {}
     total, cats = 0.0, {}
-    for r in gg.valores(GASTOS_SHEET_ID, f"'{pestana}'!A3:F1000"):
+    for r in gg.valores(gid, f"'{pestana}'!A3:F1000"):
         r = list(r) + [""] * 6
         if str(r[3]).strip().upper() != "SALIDA":
             continue
@@ -2334,10 +2376,14 @@ def caja_del_mes(anio: int, mes: int) -> tuple[float, dict]:
 @st.cache_data(ttl=3600, max_entries=6, show_spinner=False)
 def nomina_del_mes(anio: int, mes: int) -> dict:
     gg = google()
-    pestana = next((p for p in gg.pestanas(NOMINA_SHEET_ID) if p.strip().upper() == MESES_LARGO[mes - 1]), None)
+    vacio = {"total": 0.0, "transfer": 0.0, "efectivo": 0.0, "semanas": 0}
+    if not archivos.hay("nomina", anio):
+        return vacio
+    nid = nomina_id(anio)
+    pestana = next((p for p in gg.pestanas(nid) if p.strip().upper() == MESES_LARGO[mes - 1]), None)
     if not pestana:
-        return {"total": 0.0, "transfer": 0.0, "efectivo": 0.0, "semanas": 0}
-    rs = nomina.semanas_de_pestana(gg.valores(NOMINA_SHEET_ID, f"'{pestana}'!A1:CZ80"), MESES_LARGO[mes - 1])
+        return vacio
+    rs = nomina.semanas_de_pestana(gg.valores(nid, f"'{pestana}'!A1:CZ80"), MESES_LARGO[mes - 1])
     return {"total": round(sum(r["Total nómina"] for r in rs), 2),
             "transfer": round(sum(r["Transferencia"] for r in rs), 2),
             "efectivo": round(sum(r["Efectivo entregado"] for r in rs), 2),
@@ -2402,7 +2448,7 @@ def cargos_banco_mes(anio: int, mes: int) -> float:
 
 
 def gastos_preliminares(anio: int, mes: int) -> dict:
-    """Gastos del mes en curso por categoría (todavía no está en −MES): Gastos 2026 (efectivo), nómina
+    """Gastos del mes en curso por categoría (todavía no está en −MES): Gastos del año (efectivo), nómina
     semanal (mano de obra completa) y cargos del banco."""
     _, caja = caja_del_mes(anio, mes)
     gastos = dict(caja)
@@ -2432,8 +2478,15 @@ def gastos_preliminares(anio: int, mes: int) -> dict:
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def datos_resultados(anio: int, mes_actual: int, _dia: str) -> dict:
-    fin = resultados.leer_fin(google(), FIN_SHEET_ID, mes_actual)
+    fin = resultados.leer_fin(google(), fin_id(anio), mes_actual)
     estados, filas, iva_ant = [], {}, None
+    if archivos.hay("fin", anio - 1) and anio > 2026:      # el IVA que se paga en enero es el de diciembre pasado
+        try:
+            dic = resultados.leer_fin(google(), fin_id(anio - 1), 12).get("DICIEMBRE")
+            if dic:
+                iva_ant = round(dic["banbajio"] * resultados.IVA / (1 + resultados.IVA), 2)
+        except Exception:
+            pass
     for n, mes in enumerate(resultados.MESES[:mes_actual], start=1):
         d = fin.get(mes)
         if not d:
@@ -2451,13 +2504,16 @@ def datos_resultados(anio: int, mes_actual: int, _dia: str) -> dict:
 
 
 def filas_preliminares(anio: int, mes: int) -> list[dict]:
-    """Renglones de Gastos 2026 del mes (para revisar categorías)."""
+    """Renglones de Gastos del año, del mes (para revisar categorías)."""
     gg = google()
-    pestana = next((p for p in gg.pestanas(GASTOS_SHEET_ID) if p.strip().upper() == MESES_LARGO[mes - 1]), None)
+    if not archivos.hay("gastos", anio):
+        return []
+    gid = gastos_id(anio)
+    pestana = next((p for p in gg.pestanas(gid) if p.strip().upper() == MESES_LARGO[mes - 1]), None)
     if not pestana:
         return []
     out = []
-    for r in gg.valores(GASTOS_SHEET_ID, f"'{pestana}'!A3:F1000"):
+    for r in gg.valores(gid, f"'{pestana}'!A3:F1000"):
         r = list(r) + [""] * 6
         if str(r[3]).strip().upper() == "SALIDA" and g.numero(r[4]):
             out.append({"Fecha": r[0], "Concepto": r[1], "Categoría": str(r[2]).strip(), "Monto": g.numero(r[4])})
@@ -2465,24 +2521,69 @@ def filas_preliminares(anio: int, mes: int) -> list[dict]:
 
 
 def vista_resultados(usuario: str) -> None:
-    st.header("📈 Estado de resultados 2026")
+    st.header(f"📈 Estado de resultados {anio_vista()}")
     vista_estado(usuario)
 
 
-def _saldos_iniciales() -> dict:
-    return global2026.saldos_de_tabla(tabla(global2026.HOJA_SALDOS)
-                                      if global2026.HOJA_SALDOS in google().pestanas(SHEET_ID) else [])
+@st.cache_data(ttl=600, show_spinner=False)
+def saldos_de_fin(anio: int) -> dict:
+    """Saldos al 1-ene que Linda pone en FIN del año (pestaña Datos: G4 BanBajío, G5 efectivo). 2027 en adelante."""
+    out = {}
+    try:
+        v = google().valores(fin_id(anio), "Datos!G4:G5")
+    except Exception:
+        return out
+    for clave, fila in zip(("banbajio", "efectivo"), list(v) + [[], []]):
+        if fila and str(fila[0]).strip() not in ("", "-"):
+            out[clave] = g.numero(fila[0])
+    return out
+
+
+def _saldos_iniciales(anio: int | None = None, completo: bool = False) -> dict:
+    """Saldos al 1-ene del año y cierres del estado de cuenta capturados (pestaña "Saldos iniciales" de Central).
+    2026: lo de siempre. 2027 en adelante, en este orden: renglón "Efectivo inicial 2027" / "BanBajío inicial 2027"
+    en Saldos iniciales → FIN2027 Datos G4/G5 → BanBajío: cierre de diciembre del año pasado → lo que calcula la app
+    al 31-dic del año pasado (solo con completo=True)."""
+    anio = anio or anio_vista()
+    filas = tabla(global2026.HOJA_SALDOS) if global2026.HOJA_SALDOS in google().pestanas(SHEET_ID) else []
+    if anio == 2026:
+        s = global2026.saldos_de_tabla(filas, 2026)
+        s["origen"] = "1-ene-2026 (cierre de FIN2025)"
+        return s
+    de_fin = saldos_de_fin(anio)
+    s = global2026.saldos_de_tabla(filas, anio, de_fin)
+    origen = []
+    if "banbajio" not in s and s.get("cierre_anterior") is not None:
+        s["banbajio"] = s["cierre_anterior"]
+        origen.append(f"BanBajío = estado de cuenta al 31-dic-{anio - 1}")
+    if completo and ("efectivo" not in s or "banbajio" not in s):
+        try:
+            prev = datos_global(anio - 1, 12, hoy().isoformat())
+            for k in ("efectivo", "banbajio"):
+                if k not in s:
+                    s[k] = prev[k]
+                    origen.append(f"{'efectivo' if k == 'efectivo' else 'BanBajío'} = cálculo de la app al 31-dic-{anio - 1}")
+        except Exception:
+            pass
+    if de_fin:
+        origen.insert(0, f"FIN{anio} (Datos)")
+    s.setdefault("efectivo", 0.0)
+    s.setdefault("banbajio", 0.0)
+    s["origen"] = f"1-ene-{anio}" + (": " + "; ".join(origen) if origen else "")
+    return s
 
 
 @st.cache_data(ttl=600, show_spinner=False)
 def datos_banco(anio: int, mes: int, _dia: str) -> dict:
     movs = tabla(conciliacion.HOJA_MOV) if conciliacion.HOJA_MOV in google().pestanas(SHEET_ID) else []
     r = flujo.resumen_banco(movs, anio, mes, conciliacion._fecha_mov, g.numero, conciliacion.NO_ES_COBRO)
-    saldos = _saldos_iniciales()
+    saldos = _saldos_iniciales(anio)
     cierres = saldos.get("cierres_banbajio") or {}
     anterior = global2026.MESES[mes - 2] if mes > 1 else None
     if anterior and anterior in cierres:
         r["saldo_inicio"], r["saldo_inicio_de"] = cierres[anterior], f"estado de cuenta al cierre de {anterior.lower()}"
+    elif mes == 1 and saldos.get("cierre_anterior") is not None:
+        r["saldo_inicio"], r["saldo_inicio_de"] = saldos["cierre_anterior"], f"estado de cuenta al 31-dic-{anio - 1}"
     elif mes == 1:
         r["saldo_inicio"], r["saldo_inicio_de"] = saldos["banbajio"], "saldo inicial del año"
     else:
@@ -2505,9 +2606,9 @@ def _boton_actualizar(clave: str, *limpiar) -> None:
 def cargar_global() -> dict | None:
     try:
         with st.spinner("Sumando entradas y salidas del año…"):
-            return datos_global(hoy().year, hoy().month, hoy().isoformat())
+            return datos_global(anio_vista(), mes_vista(), hoy().isoformat())
     except Exception as e:
-        st.error(_fechas_visible(f"No se pudo leer FIN2026 ({type(e).__name__}). Espera 1 minuto y toca 🔄."))
+        st.error(_fechas_visible(f"No se pudo leer FIN{anio_vista()} ({type(e).__name__}). Espera 1 minuto y toca 🔄."))
         return None
 
 
@@ -2527,7 +2628,10 @@ def conciliacion_banco(anio: int, _dia: str) -> dict:
     """{MES: diferencia} = estado de cuenta al cierre − (cierre del mes anterior + avisos del banco del mes).
     Solo meses con los dos cierres capturados y con avisos en Movimientos. Cerca de 0 = no falta ningún movimiento."""
     movs = tabla(conciliacion.HOJA_MOV) if conciliacion.HOJA_MOV in google().pestanas(SHEET_ID) else []
-    cierres = _saldos_iniciales().get("cierres_banbajio") or {}
+    saldos = _saldos_iniciales(anio)
+    cierres = dict(saldos.get("cierres_banbajio") or {})
+    if saldos.get("cierre_anterior") is not None:
+        cierres["_ANTERIOR"] = saldos["cierre_anterior"]
     netos: dict[int, float] = {}
     for m in movs:
         f = conciliacion._fecha_mov(m.get("Fecha"))
@@ -2537,15 +2641,15 @@ def conciliacion_banco(anio: int, _dia: str) -> dict:
         netos[f.month] = netos.get(f.month, 0.0) + (x if m.get("Tipo") == "Abono" else -x)
     out = {}
     for n, neto in netos.items():
-        mes, ant = global2026.MESES[n - 1], (global2026.MESES[n - 2] if n > 1 else None)
+        mes, ant = global2026.MESES[n - 1], (global2026.MESES[n - 2] if n > 1 else "_ANTERIOR")
         if mes in cierres and ant in cierres:
             out[mes] = round(cierres[mes] - (cierres[ant] + neto), 2)
     return out
 
 
-def ajuste_banco_de(mes: str) -> float | None:
+def ajuste_banco_de(mes: str, anio: int | None = None) -> float | None:
     try:
-        return conciliacion_banco(hoy().year, hoy().isoformat()).get(mes.upper())
+        return conciliacion_banco(anio or anio_vista(), hoy().isoformat()).get(mes.upper())
     except Exception:
         return None
 
@@ -2883,11 +2987,19 @@ def vista_tablero(usuario: str) -> None:
         alertas.append(("🟠", f"{len(por_conf)} pago(s) por confirmar", "💳 Cobranza"))
     gl = d["gl"]
     if gl.get("efectivo_evelyn"):
-        alertas.append(("🔴", f"Efectivo en rojo (lo tiene otra persona): {pesos0(gl['efectivo_evelyn'])}", "FIN2026"))
+        alertas.append(("🔴", f"Efectivo en rojo (lo tiene otra persona): {pesos0(gl['efectivo_evelyn'])}", f"FIN{hoy().year}"))
     if gl.get("efectivo_sin_confirmar"):
         alertas.append(("🟠", f"Efectivo cobrado sin confirmar (sin color en FIN): {pesos0(gl['efectivo_sin_confirmar'])}",
-                        "FIN2026"))
-    for mes, aj in conciliacion_banco(hoy().year, hoy().isoformat()).items():
+                        f"FIN{hoy().year}"))
+    ajustes = dict(conciliacion_banco(hoy().year, hoy().isoformat()))
+    if hoy().month == 1:                       # en enero también diciembre del año pasado
+        try:
+            dic = conciliacion_banco(hoy().year - 1, hoy().isoformat()).get("DICIEMBRE")
+            if dic is not None:
+                ajustes[f"DICIEMBRE {hoy().year - 1}"] = dic
+        except Exception:
+            pass
+    for mes, aj in ajustes.items():
         if abs(aj) > 1000:
             alertas.append(("🟠", f"{mes.capitalize()}: los avisos del banco no cuadran con el estado de cuenta por "
                                   f"{pesos0(aj)} (falta registrar algún movimiento)", "Movimientos en Central"))
@@ -2895,10 +3007,11 @@ def vista_tablero(usuario: str) -> None:
     if not conteos or (hoy() - conteos[-1]).days > 7:
         alertas.append(("🟠", "Caja sin contar en los últimos 7 días" if conteos else "Nunca se ha registrado un conteo de caja",
                         "💰 Dinero → Efectivo"))
-    if hoy().month > 1:
-        mes_ant = global2026.MESES[hoy().month - 2]
-        if mes_ant not in {str(f.get("Mes")).upper() for f in tabla_opcional("Cierres de mes")}:
-            alertas.append(("🟠", f"{mes_ant.capitalize()} no está cerrado", "📈 Resultados → Cierre"))
+    ant = hoy().replace(day=1) - timedelta(days=1)
+    mes_ant = global2026.MESES[ant.month - 1]
+    clave = mes_ant if ant.year == 2026 else f"{mes_ant} {ant.year}"
+    if clave not in {str(f.get("Mes")).upper().strip() for f in tabla_opcional("Cierres de mes")}:
+        alertas.append(("🟠", f"{mes_ant.capitalize()} {ant.year} no está cerrado", "📈 Resultados → Cierre"))
     pres = {str(f.get("Renglón")): g.numero(f.get("Monto mensual")) for f in tabla_opcional("Presupuesto")
             if g.numero(f.get("Monto mensual"))}
     if en_curso and pres:
@@ -2918,21 +3031,26 @@ def vista_tablero(usuario: str) -> None:
         st.success(_fechas_visible("✅ Todo en orden."))
     for icono, texto, donde in alertas:
         st.markdown(_fechas_visible(f"{icono} {texto} — *{donde}*"))
-    st.caption(_fechas_visible(f"Calculado {r['calculado']}. Los montos son estimados con FIN2026, el banco, Gastos 2026 y el calendario."))
+    st.caption(_fechas_visible(f"Calculado {r['calculado']}. Los montos son estimados con FIN{hoy().year}, el banco, "
+               f"Gastos {hoy().year} y el calendario."))
 
 
 def vista_banco(usuario: str) -> None:
     hoy_ = datetime.now(TZ)
+    anio, n_mes = anio_vista(), mes_vista()
     _boton_actualizar("banco_act", datos_banco)
     try:
-        r = datos_banco(hoy_.year, hoy_.month, hoy_.strftime("%Y-%m-%d"))
+        r = datos_banco(anio, n_mes, hoy_.strftime("%Y-%m-%d"))
     except Exception as e:
         st.error(_fechas_visible(f"No se pudo leer Movimientos ({type(e).__name__}). Intenta de nuevo con 🔄."))
         return
-    mes = global2026.MESES[hoy_.month - 1].lower()
+    mes = global2026.MESES[n_mes - 1].lower()
+    if anio != hoy_.year:
+        st.info(_fechas_visible(f"Estás viendo {mes} {anio}."))
     if r["saldo_inicio"] is None:
-        st.warning(_fechas_visible("Falta el saldo del estado de cuenta del mes pasado. Agrégalo en 🌐 Global 2026 → "
-                   "pestaña \"Saldos iniciales\" (Cuenta: \"BanBajío cierre MES\")."))
+        ejemplo = "BanBajío cierre NOVIEMBRE" + ("" if anio == 2026 else f" {anio}")
+        st.warning(_fechas_visible("Falta el saldo del estado de cuenta del mes pasado. Agrégalo en la pestaña "
+                   f"\"Saldos iniciales\" de Central (Cuenta: \"{ejemplo}\")."))
         saldo = None
     else:
         saldo = round(r["saldo_inicio"] + r["neto"], 2)
@@ -2973,13 +3091,14 @@ def vista_banco(usuario: str) -> None:
 
 def vista_flujo(usuario: str) -> None:
     hoy_ = datetime.now(TZ)
+    anio, n_mes = anio_vista(), mes_vista()
     _boton_actualizar("flujo_act", datos_global, datos_banco, caja_del_mes, nomina_del_mes)
     try:
         with st.spinner("Sumando entradas y salidas del año…"):
-            r = datos_global(hoy_.year, hoy_.month, hoy_.date().isoformat())
-            b = datos_banco(hoy_.year, hoy_.month, hoy_.strftime("%Y-%m-%d"))
+            r = datos_global(anio, n_mes, hoy_.date().isoformat())
+            b = datos_banco(anio, n_mes, hoy_.strftime("%Y-%m-%d"))
     except Exception as e:
-        st.error(_fechas_visible(f"No se pudo leer FIN2026 / Movimientos ({type(e).__name__}). Espera 1 minuto y toca 🔄."))
+        st.error(_fechas_visible(f"No se pudo leer FIN{anio} / Movimientos ({type(e).__name__}). Espera 1 minuto y toca 🔄."))
         return
     st.caption(_fechas_visible("Flujo de efectivo = cuánto dinero entró y salió de verdad (no lo que ganaste). "
                "Por eso puede haber dinero aunque el estado de resultados salga en negativo, y al revés."))
@@ -3006,10 +3125,10 @@ def vista_flujo(usuario: str) -> None:
                                           "Efectivo", "BanBajío")})
     st.caption(_fechas_visible("\"Entró\" incluye el efectivo que regresa de Kibrit; \"Salió\" incluye la transferencia a "
                "Kibrit, los impuestos y lo que se pagan las socias. \"Diferencia FIN vs banco\" = lo que de verdad quedó en "
-               "BanBajío (estado de cuenta) contra lo que diría FIN2026. Es normal que no sea cero: FIN anota cada pago en el "
+               f"BanBajío (estado de cuenta) contra lo que diría FIN{anio}. Es normal que no sea cero: FIN anota cada pago en el "
                "mes del SERVICIO y el banco en el día que llega (anticipos de servicios del mes siguiente, pagos atrasados), "
                "y FIN no registra préstamos de socias ni depósitos de Amazon."))
-    mes = global2026.MESES[hoy_.month - 1].lower()
+    mes = global2026.MESES[n_mes - 1].lower()
     st.subheader(_fechas_visible(f"¿A dónde se fue el dinero del banco en {mes}?"))
     filas = [{"Concepto": k, "Monto": v} for k, v in b["salidas"].items()]
     st.dataframe(_fechas_visible(pd.DataFrame(filas)), hide_index=True, width="stretch",
@@ -3017,8 +3136,8 @@ def vista_flujo(usuario: str) -> None:
     if b["sin_clasificar"]:
         st.error(_fechas_visible(f"🔴 {len(b['sin_clasificar'])} cargo(s) del banco sin clasificar: revísalos en "
                  "🏦 Cuánto hay en el banco."))
-    st.caption(_fechas_visible("El efectivo es un cálculo con FIN2026 y Gastos 2026: compáralo con tu conteo de caja. Los saldos "
-               "iniciales y los cierres del banco se cambian en 🌐 Global 2026."))
+    st.caption(_fechas_visible(f"El efectivo es un cálculo con FIN{anio} y Gastos {anio}: compáralo con tu conteo de caja. Los "
+               "saldos iniciales se cambian en 💵 Efectivo y los cierres del banco en la pestaña \"Saldos iniciales\"."))
 
 
 def tabla_opcional(nombre: str) -> list[dict]:
@@ -3059,18 +3178,20 @@ def _tabla_html(filas: list, base: float) -> str:
 
 def cargar_resultados() -> dict | None:
     hoy_ = datetime.now(TZ)
+    anio = anio_vista()
     try:
-        with st.spinner("Leyendo FIN2026…"):
-            return datos_resultados(hoy_.year, hoy_.month, hoy_.strftime("%Y-%m-%d"))
+        with st.spinner(f"Leyendo FIN{anio}…"):
+            return datos_resultados(anio, mes_vista(), hoy_.strftime("%Y-%m-%d"))
     except Exception as e:
         estado_http = getattr(getattr(e, "resp", None), "status", "")
-        st.error(_fechas_visible(f"No se pudo leer FIN2026 ({type(e).__name__} {estado_http}). Intenta de nuevo con 🔄."))
+        st.error(_fechas_visible(f"No se pudo leer FIN{anio} ({type(e).__name__} {estado_http}). Intenta de nuevo con 🔄."))
         return None
 
 
 def vista_estado(usuario: str) -> None:
+    anio = anio_vista()
     st.caption(_fechas_visible("Ventas − IVA − costo directo − gastos de operación − inversiones − impuestos − nómina directiva = "
-               "lo que queda para dividendos. Sale de FIN2026; el mes en curso es preliminar."))
+               f"lo que queda para dividendos. Sale de FIN{anio}; el mes en curso es preliminar."))
     a, b = st.columns([3, 1])
     if b.button("🔄 Actualizar", width="stretch", key="res_act"):
         try:
@@ -3083,7 +3204,7 @@ def vista_estado(usuario: str) -> None:
         return
     estados = r["estados"]
     if not estados:
-        st.info(_fechas_visible("Todavía no hay meses en FIN2026."))
+        st.info(_fechas_visible(f"Todavía no hay meses en FIN{anio}."))
         return
     nombres = [e["mes"].capitalize() + (" (preliminar)" if e["preliminar"] else "") for e in estados]
     cerrados = [e for e in estados if not e["preliminar"]]
@@ -3102,7 +3223,7 @@ def vista_estado(usuario: str) -> None:
     if modo.startswith("Como se declara"):
         e = resultados.como_se_declara(e)
     if e["preliminar"]:
-        st.warning(_fechas_visible("Mes en curso: los gastos salen de Gastos 2026, la nómina semanal y los cargos del banco. "
+        st.warning(_fechas_visible(f"Mes en curso: los gastos salen de Gastos {anio}, la nómina semanal y los cargos del banco. "
                    "Se vuelve definitivo cuando copias los gastos a −" + e["mes"] + "."))
 
     c1, c2, c3, c4 = st.columns(4)
@@ -3169,13 +3290,14 @@ def vista_estado(usuario: str) -> None:
             filas_rev += [dict(x, Mes=m.capitalize()) for x in resultados.revisar_categorias(fs)]
     if filas_rev:
         with st.expander(f"🔎 {len(filas_rev)} gasto(s) que parecen tener la categoría equivocada"):
-            st.caption(_fechas_visible("Por el concepto, parecen ir en otra categoría. Corrígelos en FIN2026 (−MES, columna Campo) "
-                       "o en Gastos 2026 si el mes no ha cerrado. La app no cambia nada sola."))
+            st.caption(_fechas_visible(f"Por el concepto, parecen ir en otra categoría. Corrígelos en FIN{anio} (−MES, columna Campo) "
+                       f"o en Gastos {anio} si el mes no ha cerrado. La app no cambia nada sola."))
             st.dataframe(_fechas_visible(pd.DataFrame(filas_rev)[["Mes", "Fecha", "Concepto", "Monto", "Categoría", "Sugerida"]]),
                          hide_index=True, width="stretch",
                          column_config={"Monto": st.column_config.NumberColumn(format="$%.2f")})
 
-    seccion_cierre_mes(usuario, estados)
+    if anio == hoy().year:
+        seccion_cierre_mes(usuario, estados)
 
     st.subheader("Mes por mes")
     st.caption(_fechas_visible("Margen bruto = cuánto te deja cada $100 vendidos después de pagar el costo de hacer el servicio. "
@@ -3198,24 +3320,29 @@ def vista_estado(usuario: str) -> None:
 def seccion_cierre_mes(usuario: str, estados: list[dict]) -> None:
     """Candado de cierre del mes pasado: se palomea y se registra en la pestaña "Cierres de mes"."""
     hoy_ = datetime.now(TZ)
-    n_ant = hoy_.month - 1
-    if n_ant < 1:
-        return
+    ant = hoy_.date().replace(day=1) - timedelta(days=1)          # último día del mes pasado
+    a_ant, n_ant = ant.year, ant.month
     mes_ant = global2026.MESES[n_ant - 1]
-    cierres = {str(f.get("Mes")).upper(): f for f in tabla_opcional("Cierres de mes")}
-    if mes_ant in cierres:
-        c = cierres[mes_ant]
-        st.success(_fechas_visible(f"🔒 {mes_ant.capitalize()} cerrado por {c.get('Cerró')} el {c.get('Fecha')}."))
+    clave = mes_ant if a_ant == 2026 else f"{mes_ant} {a_ant}"     # 2026 se guardó sin año
+    cierres = {str(f.get("Mes")).upper().strip(): f for f in tabla_opcional("Cierres de mes")}
+    if clave in cierres:
+        c = cierres[clave]
+        st.success(_fechas_visible(f"🔒 {mes_ant.capitalize()} {a_ant} cerrado por {c.get('Cerró')} el {c.get('Fecha')}."))
         return
+    if a_ant != hoy_.year:                 # en enero se cierra diciembre del año pasado
+        try:
+            estados = datos_resultados(a_ant, 12, hoy_.strftime("%Y-%m-%d"))["estados"]
+        except Exception:
+            estados = []
     e = next((x for x in estados if x["mes"] == mes_ant), None)
     try:
-        b = datos_banco(hoy_.year, n_ant, hoy_.strftime("%Y-%m-%d"))
+        b = datos_banco(a_ant, n_ant, hoy_.strftime("%Y-%m-%d"))
         sin_clas = len(b["sin_clasificar"])
     except Exception:
         sin_clas = -1
-    ajuste = ajuste_banco_de(mes_ant)
+    ajuste = ajuste_banco_de(mes_ant, a_ant)
     conteos = [conciliacion._fecha_mov(f.get("Fecha")) for f in tabla_opcional("Conteos de caja")]
-    ini = date(hoy_.year, n_ant, 25)
+    ini = date(a_ant, n_ant, 25)
     caja_ok = any(f and ini <= f <= hoy_.date() for f in conteos)
     lista = finanzas.checklist_cierre(bool(e and not e["preliminar"]), ajuste, max(sin_clas, 0), caja_ok)
     with st.expander(f"🔓 Cierre de {mes_ant.lower()}: " + ("listo para cerrar" if all(x[1] for x in lista)
@@ -3226,7 +3353,7 @@ def seccion_cierre_mes(usuario: str, estados: list[dict]) -> None:
         todo = all(x[1] for x in lista)
         if st.button(f"🔒 Cerrar {mes_ant.lower()}", key="cierre_btn", disabled=not (todo or nota.strip())):
             guardar_filas("Cierres de mes", [{
-                "Mes": mes_ant, "Cerró": usuario, "Fecha": hoy_.strftime("%Y-%m-%d %H:%M"),
+                "Mes": clave, "Cerró": usuario, "Fecha": hoy_.strftime("%Y-%m-%d %H:%M"),
                 "FIN lleno": "Sí" if lista[0][1] else "No", "Banco cuadra": "Sí" if lista[1][1] else "No",
                 "Cargos clasificados": "Sí" if lista[2][1] else "No", "Caja contada": "Sí" if lista[3][1] else "No",
                 "Nota": nota}], "Mes")
@@ -3234,8 +3361,8 @@ def seccion_cierre_mes(usuario: str, estados: list[dict]) -> None:
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def datos_indicadores(anio: int, mes_actual: int, _dia: str) -> dict:
-    v26 = resultados.leer_ventas(google(), FIN_SHEET_ID, mes_actual)
-    v25 = resultados.leer_ventas(google(), FIN2025_SHEET_ID, 12)
+    v26 = resultados.leer_ventas(google(), fin_id(anio), mes_actual)          # año que se ve
+    v25 = resultados.leer_ventas(google(), fin_id(anio - 1), 12) if archivos.hay("fin", anio - 1) else {}   # año anterior
     return {"v26": v26, "v25": v25, "calculado": datetime.now(TZ).strftime("%d/%m/%Y %H:%M")}
 
 
@@ -3250,10 +3377,12 @@ def vista_indicadores(usuario: str) -> None:
         datos_indicadores.clear()
         datos_resultados.clear()
     hoy = datetime.now(TZ)
+    A, P = anio_vista(), anio_vista() - 1
+    n_mes = mes_vista()
     try:
-        with st.spinner("Leyendo FIN2026 y FIN2025…"):
-            d = datos_indicadores(hoy.year, hoy.month, hoy.strftime("%Y-%m-%d"))
-            r = datos_resultados(hoy.year, hoy.month, hoy.strftime("%Y-%m-%d"))
+        with st.spinner(f"Leyendo FIN{A} y FIN{P}…"):
+            d = datos_indicadores(A, n_mes, hoy.strftime("%Y-%m-%d"))
+            r = datos_resultados(A, n_mes, hoy.strftime("%Y-%m-%d"))
     except Exception as e:
         estado_http = getattr(getattr(e, "resp", None), "status", "")
         st.error(_fechas_visible(f"No se pudo leer FIN ({type(e).__name__} {estado_http}). Intenta de nuevo con 🔄."))
@@ -3269,32 +3398,32 @@ def vista_indicadores(usuario: str) -> None:
     s25, s26 = tot(v25, meses_c, "servicios"), tot(v26, meses_c, "servicios")
     ve25, ve26 = tot(v25, meses_c, "ventas"), tot(v26, meses_c, "ventas")
     t25, t26 = (ve25 / s25 if s25 else 0), (ve26 / s26 if s26 else 0)
-    var = lambda x, y: f"{(y / x - 1) * 100:+.1f}% vs 2025" if x else None
+    var = lambda x, y: f"{(y / x - 1) * 100:+.1f}% vs {P}" if x else None
     st.subheader(f"Año contra año ({meses_c[0].capitalize()}–{meses_c[-1].capitalize()})" if meses_c else "Año contra año")
     c1, c2, c3 = st.columns(3)
-    c1.metric("Ventas 2026", pesos0(ve26), var(ve25, ve26))
-    c1.caption("Todo lo cobrado por servicios, comparado con los mismos meses de 2025.")
-    c2.metric("Servicios 2026", f"{s26:,.0f}", var(s25, s26))
+    c1.metric(f"Ventas {A}", pesos0(ve26), var(ve25, ve26))
+    c1.caption(f"Todo lo cobrado por servicios, comparado con los mismos meses de {P}.")
+    c2.metric(f"Servicios {A}", f"{s26:,.0f}", var(s25, s26))
     c2.caption("Cuántos servicios se hicieron.")
-    c3.metric("Ticket promedio 2026", pesos0(t26), var(t25, t26))
+    c3.metric(f"Ticket promedio {A}", pesos0(t26), var(t25, t26))
     c3.caption("Lo que paga en promedio un cliente por servicio (ventas ÷ servicios).")
 
     filas = []
-    for m in resultados.MESES[:hoy.month]:
+    for m in resultados.MESES[:n_mes]:
         x26, x25 = v26.get(m, {}), v25.get(m, {})
         e = estados.get(m)
         mo = sum((e or {}).get("costo", {}).get(k, 0) for k in ("Mano de obra", "Tapetes (Felipe)", "Pulido de mármol"))
         filas.append({"Mes": m.capitalize() + (" (en curso)" if e and e["preliminar"] else ""),
-                      "Servicios 2025": x25.get("servicios", 0), "Servicios 2026": x26.get("servicios", 0),
-                      "Ticket 2025": (x25.get("ventas", 0) / x25["servicios"]) if x25.get("servicios") else 0,
-                      "Ticket 2026": (x26.get("ventas", 0) / x26["servicios"]) if x26.get("servicios") else 0,
-                      "Ventas 2025": x25.get("ventas", 0), "Ventas 2026": x26.get("ventas", 0),
+                      f"Servicios {P}": x25.get("servicios", 0), f"Servicios {A}": x26.get("servicios", 0),
+                      f"Ticket {P}": (x25.get("ventas", 0) / x25["servicios"]) if x25.get("servicios") else 0,
+                      f"Ticket {A}": (x26.get("ventas", 0) / x26["servicios"]) if x26.get("servicios") else 0,
+                      f"Ventas {P}": x25.get("ventas", 0), f"Ventas {A}": x26.get("ventas", 0),
                       "Mano de obra por servicio": (mo / x26["servicios"]) if x26.get("servicios") and e else 0})
     st.caption(_fechas_visible("Mano de obra por servicio = lo que pagas de nómina operativa, tapetes y mármol ÷ número de servicios. "
                "Si sube mientras el ticket no sube, cada servicio te deja menos."))
     st.dataframe(_fechas_visible(pd.DataFrame(filas).style.format(
-        {"Servicios 2025": "{:,.0f}", "Servicios 2026": "{:,.0f}", "Ticket 2025": "${:,.0f}", "Ticket 2026": "${:,.0f}",
-         "Ventas 2025": "${:,.0f}", "Ventas 2026": "${:,.0f}", "Mano de obra por servicio": "${:,.0f}"})),
+        {f"Servicios {P}": "{:,.0f}", f"Servicios {A}": "{:,.0f}", f"Ticket {P}": "${:,.0f}", f"Ticket {A}": "${:,.0f}",
+         f"Ventas {P}": "${:,.0f}", f"Ventas {A}": "${:,.0f}", "Mano de obra por servicio": "${:,.0f}"})),
         hide_index=True, width="stretch")
 
     # ---- Punto de equilibrio
@@ -3317,7 +3446,7 @@ def vista_indicadores(usuario: str) -> None:
         st.metric("Venta necesaria al mes para esa meta", pesos0(pe["ventas_para"](meta / 12)))
         st.caption(_fechas_visible("Lo que tendrías que vender cada mes para pagar todo y además juntar esos dividendos en el año."))
         en_curso = next((e for e in r["estados"] if e["preliminar"]), None)
-        if en_curso:
+        if en_curso and A == hoy.year:
             dias = calendar_dias(hoy.year, hoy.month)
             avance = en_curso["ventas"] / pe["equilibrio"] * 100 if pe["equilibrio"] else 0
             st.progress(min(avance / 100, 1.0),
@@ -3325,7 +3454,7 @@ def vista_indicadores(usuario: str) -> None:
                              f"({avance:.0f}% del mínimo) al día {hoy.day} de {dias}")
 
     # ---- Por tipo de servicio y por quién atendió
-    st.subheader("🧽 Qué vende más (2026, meses cerrados)")
+    st.subheader(f"🧽 Qué vende más ({A}, meses cerrados)")
     conc, ate = {}, {}
     for mes_k, m in v26.items():
         if mes_k not in meses_c:          # solo meses cerrados, para comparar contra el costo del proveedor
@@ -3347,25 +3476,25 @@ def vista_indicadores(usuario: str) -> None:
                 neto = t / 1.16
                 fila["Lo que queda tras pagar al proveedor"] = neto - costo_prov[k]
             filas_c.append(fila)
-        st.caption(_fechas_visible("Por la columna Concepto de FIN2026. En tapetes y pulido se resta lo que se le paga al proveedor "
+        st.caption(_fechas_visible(f"Por la columna Concepto de FIN{A}. En tapetes y pulido se resta lo que se le paga al proveedor "
                    "(Felipe / Isidro) para ver cuánto le queda a CleanTox (sin IVA, antes de camioneta y oficina)."))
         st.dataframe(_fechas_visible(pd.DataFrame(filas_c).style.format(
             {"Ventas": "${:,.0f}", "% de la venta": "{:.1f}%", "Servicios": "{:,.0f}", "Ticket promedio": "${:,.0f}",
              "Lo que queda tras pagar al proveedor": "${:,.0f}"}, na_rep="")), hide_index=True, width="stretch")
     if ate:
-        st.caption(_fechas_visible("Por quién atendió al cliente (columna Atendió de FIN2026)."))
+        st.caption(_fechas_visible(f"Por quién atendió al cliente (columna Atendió de FIN{A})."))
         st.dataframe(_fechas_visible(pd.DataFrame([{"Atendió": k, "Ventas": t, "Servicios": n, "Ticket promedio": t / n if n else 0}
                                                    for k, (t, n) in sorted(ate.items(), key=lambda kv: -kv[1][0])])
                                      .style.format({"Ventas": "${:,.0f}", "Servicios": "{:,.0f}", "Ticket promedio": "${:,.0f}"})),
                      hide_index=True, width="stretch")
 
     # ---- Fuente de los clientes y marketing
-    st.subheader("📣 De dónde vienen las ventas (2026)")
-    st.caption(_fechas_visible("Cuánto se vendió a clientes según cómo llegaron (columna Recomendación de FIN2026). "
+    st.subheader(f"📣 De dónde vienen las ventas ({A})")
+    st.caption(_fechas_visible(f"Cuánto se vendió a clientes según cómo llegaron (columna Recomendación de FIN{A}). "
                "\"Venta digital por $1 de marketing\" = lo que vendieron Instagram y Google ÷ lo que pagaste de "
                "marketing ese mes. Si es menor a $5, el marketing está caro para lo que trae."))
     ff = []
-    for m in resultados.MESES[:hoy.month]:
+    for m in resultados.MESES[:n_mes]:
         x = v26.get(m)
         if not x:
             continue
@@ -3387,9 +3516,9 @@ def vista_indicadores(usuario: str) -> None:
         sin = sum(f["Sin dato"] for f in ff) / max(sum(v26[m]["ventas"] for m in v26), 1) * 100
         if sin > 10:
             st.warning(_fechas_visible(f"⚠️ {sin:.0f}% de la venta del año no tiene anotado cómo llegó el cliente (columna "
-                       "Recomendación en FIN2026). Sin ese dato no se puede medir el marketing."))
-    st.caption(_fechas_visible(f"Calculado {d['calculado']}. Servicios y ventas de FIN2025 y FIN2026 (+MES). La fuente en 2025 solo "
-               "existe de septiembre a diciembre."))
+                       f"Recomendación en FIN{A}). Sin ese dato no se puede medir el marketing."))
+    st.caption(_fechas_visible(f"Calculado {d['calculado']}. Servicios y ventas de FIN{P} y FIN{A} (+MES)." + (
+               " La fuente en 2025 solo existe de septiembre a diciembre." if P == 2025 else "")))
 
 
 def calendar_dias(anio: int, mes: int) -> int:
@@ -3412,9 +3541,8 @@ def datos_global(anio: int, mes_actual: int, _dia: str) -> dict:
         d = gastos_corriente(n)
         detalle[n] = d.pop("detalle")
         return d
-    saldos = global2026.saldos_de_tabla(tabla(global2026.HOJA_SALDOS)
-                                        if global2026.HOJA_SALDOS in google().pestanas(SHEET_ID) else [])
-    r = global2026.leer(google(), FIN_SHEET_ID, mes_actual, gc, saldos)
+    saldos = _saldos_iniciales(anio, completo=True)
+    r = global2026.leer(google(), fin_id(anio), mes_actual, gc, saldos, anio=anio)
     r["saldo_inicial"] = saldos
     r["detalle_corriente"] = detalle
     r["calculado"] = datetime.now(TZ).strftime("%d/%m/%Y %H:%M")
@@ -3422,7 +3550,8 @@ def datos_global(anio: int, mes_actual: int, _dia: str) -> dict:
 
 
 def vista_global(usuario: str) -> None:
-    st.subheader("🌐 Global 2026")
+    anio = anio_vista()
+    st.subheader(f"🌐 Global {anio}")
     a, b = st.columns([3, 1])
     a.caption("Cuánto hay en efectivo y en BanBajío con todo el año: saldo inicial + ingresos − gastos.")
     if b.button("🔄 Actualizar ahora", width="stretch"):
@@ -3436,14 +3565,14 @@ def vista_global(usuario: str) -> None:
         refrescar()
     try:
         with st.spinner("Sumando ingresos y gastos de todo el año…"):
-            r = datos_global(hoy().year, hoy().month, hoy().isoformat())
+            r = datos_global(anio, mes_vista(), hoy().isoformat())
     except Exception as e:
         estado = getattr(getattr(e, "resp", None), "status", "")
         detalle = f" {estado}" if estado else ""
         if str(estado) == "429":
             st.error(_fechas_visible("Google pidió esperar: se hicieron demasiadas lecturas en un minuto. Espera 1 minuto y toca 🔄."))
         else:
-            st.error(_fechas_visible(f"No se pudo leer FIN2026 ({type(e).__name__}{detalle}). Intenta de nuevo con 🔄."))
+            st.error(_fechas_visible(f"No se pudo leer FIN{anio} ({type(e).__name__}{detalle}). Intenta de nuevo con 🔄."))
         return
     sin_leer = sum(d.get("sin_leer", 0) for d in r.get("detalle_corriente", {}).values())
     if sin_leer:
@@ -3457,16 +3586,25 @@ def vista_global(usuario: str) -> None:
     c2.metric("Rojo", pesos0(r["efectivo_evelyn"]))
     c3.metric("Cobrado sin confirmar (sin color)", pesos0(r["efectivo_sin_confirmar"]))
     si = r.get("saldo_inicial", global2026.SALDO_INICIAL)
-    st.caption(_fechas_visible(f"Saldo inicial 1-ene-2026: efectivo {pesos(si['efectivo'])} · BanBajío {pesos(si['banbajio'])}. "
-               f"Calculado {r['calculado']}. Es un cálculo con FIN2026: compáralo con el estado de cuenta y con el "
-               "conteo de caja."))
-    with st.expander("✏️ Cambiar saldo inicial 2026"):
-        st.caption(_fechas_visible("Efectivo: cierre de FIN2025 (Flujo de efectivo a noviembre $786,064.49 + diciembre "
-                   "−$13,255.10 − dividendos en efectivo $550,000 = $222,809.39). Si al 1-ene contaste otra "
-                   "cantidad, ajústalo aquí."))
+    st.caption(_fechas_visible(f"Saldo inicial {si.get('origen', f'1-ene-{anio}')}: efectivo {pesos(si['efectivo'])} · "
+               f"BanBajío {pesos(si['banbajio'])}. Calculado {r['calculado']}. Es un cálculo con FIN{anio}: compáralo "
+               "con el estado de cuenta y con el conteo de caja."))
+    with st.expander(f"✏️ Cambiar saldo inicial {anio}"):
+        if anio == 2026:
+            st.caption(_fechas_visible("Efectivo: cierre de FIN2025 (Flujo de efectivo a noviembre $786,064.49 + diciembre "
+                       "−$13,255.10 − dividendos en efectivo $550,000 = $222,809.39). Si al 1-ene contaste otra "
+                       "cantidad, ajústalo aquí."))
+            nombres = ("Efectivo", "BanBajío")
+        else:
+            st.caption(_fechas_visible(f"Lo más exacto: el efectivo que contaste el 31-dic-{anio - 1} y el saldo del estado de "
+                       f"cuenta de BanBajío al 31-dic-{anio - 1}. También puedes ponerlos en FIN{anio}, pestaña Datos "
+                       "(G4 y G5). Lo que guardes aquí manda."))
+            nombres = (f"Efectivo inicial {anio}", f"BanBajío inicial {anio}")
         a, b = st.columns(2)
-        efe = a.number_input("Efectivo al 1-ene-2026", value=float(si["efectivo"]), step=1000.0, format="%.2f")
-        ban = b.number_input("BanBajío al 1-ene-2026", value=float(si["banbajio"]), step=1000.0, format="%.2f")
+        efe = a.number_input(f"Efectivo al 1-ene-{anio}", value=float(si["efectivo"]), step=1000.0, format="%.2f",
+                             key=f"saldo_efe_{anio}")
+        ban = b.number_input(f"BanBajío al 1-ene-{anio}", value=float(si["banbajio"]), step=1000.0, format="%.2f",
+                             key=f"saldo_ban_{anio}")
         nota = st.text_input("Nota (de dónde sale el dato)", key="saldo_nota")
         if st.button("Guardar saldo inicial", type="primary"):
             gg = google()
@@ -3474,7 +3612,7 @@ def vista_global(usuario: str) -> None:
             ahora = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
             filas = {str(f.get("Cuenta")): f for f in tabla(global2026.HOJA_SALDOS)} \
                 if global2026.HOJA_SALDOS in gg.pestanas(SHEET_ID) else {}
-            for cuenta, monto in (("Efectivo", efe), ("BanBajío", ban)):
+            for cuenta, monto in zip(nombres, (efe, ban)):
                 datos = {"Cuenta": cuenta, "Monto": round(monto, 2), "Nota": nota, "Actualizó": usuario,
                          "Fecha": ahora}
                 if cuenta in filas:
@@ -3485,8 +3623,8 @@ def vista_global(usuario: str) -> None:
             refrescar()
             st.rerun()
     for n, d in r.get("detalle_corriente", {}).items():
-        st.info(_fechas_visible(f"**{global2026.MESES[n - 1].capitalize()} (en curso):** su pestaña −{global2026.MESES[n - 1]} "
-                f"todavía está vacía, así que los gastos son estimados: efectivo = Gastos 2026 "
+        st.info(_fechas_visible(f"**{global2026.MESES[n - 1].capitalize()} ({'en curso' if anio == hoy().year else 'sin cerrar'}):** su pestaña −{global2026.MESES[n - 1]} "
+                f"todavía está vacía, así que los gastos son estimados: efectivo = Gastos {anio} "
                 f"{pesos(d['caja'])} + nómina en efectivo {pesos(d['nomina_efectivo'])} ({d['semanas']} semanas); "
                 "BanBajío = todos los cargos del banco del mes (incluye nómina por transferencia y retiros)."))
     cols = ["Ingresos efectivo", "Regreso Kibrit", "Gastos efectivo", "Queda efectivo", "Ingresos BanBajío",
@@ -3627,7 +3765,7 @@ def vista_resumen(usuario: str) -> None:
         st.caption(_fechas_visible(f"Con lo que falta por hacer este mes, la venta agendada es {pesos0(agendado)}."))
     if mes == hoy().replace(day=1):
         mostrar_anticipos_futuros()
-    st.caption(_fechas_visible("La venta es por servicio hecho (sin IVA); los gastos salen de Gastos 2026 (efectivo) y de los "
+    st.caption(_fechas_visible(f"La venta es por servicio hecho (sin IVA); los gastos salen de Gastos {mes.year} (efectivo) y de los "
                "cargos de BanBajío de operación (sin nómina, impuestos, sueldo de socias, préstamos ni Kibrit)."))
 
     with st.expander("Gastos por categoría"):
@@ -3660,7 +3798,7 @@ def vista_resumen(usuario: str) -> None:
 @st.cache_data(ttl=3600, show_spinner=False)
 def categorias_gasto() -> list[str]:
     try:
-        filas = google().valores(FIN_SHEET_ID, "Datos!B4:B40")
+        filas = google().valores(fin_id(hoy().year), "Datos!B4:B40")
         lista = [f[0].strip() for f in filas if f and str(f[0]).strip()]
         return lista or CATEGORIAS_GASTO
     except Exception:
@@ -3757,31 +3895,47 @@ def formulario_gasto(quien: str, clave: str) -> None:
 
 
 def copiar_a_caja(x: dict) -> str:
-    """Al aprobar un gasto EN EFECTIVO, lo agrega como SALIDA en Gastos 2026 (pestaña del mes) con su
+    """Al aprobar un gasto EN EFECTIVO, lo agrega como SALIDA en Gastos del año del gasto (pestaña del mes) con su
     fórmula de SALDO. Los de tarjeta o transferencia no tocan la caja (salen del banco)."""
-    if "Copiado a Gastos 2026" in str(x.get("Notas", "")):
-        return "Ya estaba en Gastos 2026"
+    if re.search(r"Copiado a Gastos 20\d\d", str(x.get("Notas", ""))):
+        return "Ya estaba en Gastos (caja chica)"
     if x.get("Método") != "Efectivo":
-        return "No va a Gastos 2026 (no fue en efectivo)"
+        return "No va a la caja chica (no fue en efectivo)"
+    archivo = "Gastos"
     try:
         f = date.fromisoformat(str(x.get("Fecha"))[:10])
+        archivo = archivos.nombre("gastos", f.year)
+        gid = gastos_id(f.year)
         gg = google()
-        mes = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE",
-               "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"][f.month - 1]
-        pestana = next((p for p in gg.pestanas(GASTOS_SHEET_ID) if p.strip().upper() == mes), None)
+        mes = MESES_LARGO[f.month - 1]
+        pestana = next((p for p in gg.pestanas(gid) if p.strip().upper() == mes), None)
         if not pestana:
-            return f"⚠️ No se copió a Gastos 2026: no existe la pestaña {mes}"
-        filas = gg.valores(GASTOS_SHEET_ID, f"'{pestana}'!A1:K1000")
+            return f"⚠️ No se copió a {archivo}: no existe la pestaña {mes}"
+        filas = gg.valores(gid, f"'{pestana}'!A1:K1000")
         ultima = max((i + 1 for i, r in enumerate(filas) if any(str(c).strip() for c in r[:5])), default=2)
         n = ultima + 1
         quien = x.get("Registró", "")
-        gg.escribir_fila(GASTOS_SHEET_ID, f"'{pestana}'!A{n}:K{n}", [
+        if f.year <= 2026:
+            saldo = f"=J{n - 1}-E{n}"
+        else:      # misma fórmula que trae la plantilla 2027 (saldo = último saldo ± este renglón)
+            saldo = (f'=IF(E{n}="","",LOOKUP(2,1/(J$3:J{n - 1}<>""),J$3:J{n - 1})'
+                     f'+IF(LEFT(UPPER(TRIM(D{n})),7)="ENTRADA",E{n},-E{n}))')
+        gg.escribir_fila(gid, f"'{pestana}'!A{n}:K{n}", [
             f"{f.day}/{f.month}/{f.year}", x.get("Concepto", ""), x.get("Categoría", ""), "SALIDA",
-            g.numero(x.get("Monto")), "Efectivo", "", "", "", f"=J{n - 1}-E{n}",
+            g.numero(x.get("Monto")), "Efectivo", "", "", "", saldo,
             f"App CleanTox · {quien} · ticket: {x.get('Ticket', '')}"])
-        return f"Copiado a Gastos 2026 ({pestana.strip()}, fila {n})"
+        return f"Copiado a {archivo} ({pestana.strip()}, fila {n})"
     except Exception as e:                              # nunca bloquear la aprobación
-        return f"⚠️ No se copió a Gastos 2026 ({type(e).__name__})"
+        return f"⚠️ No se copió a {archivo} ({type(e).__name__})"
+
+
+def _copiado_en_caja(x: dict):
+    """(id del archivo, nombre, pestaña, fila) si el gasto se copió a Gastos AÑO; si no, None."""
+    m = re.search(r"Copiado a Gastos (20\d\d) \((.+?), fila (\d+)\)", str(x.get("Notas", "")))
+    if not m:
+        return None
+    anio = int(m.group(1))
+    return gastos_id(anio), archivos.nombre("gastos", anio), m.group(2), int(m.group(3))
 
 
 def por_facturar(gastos: list[dict]) -> list[dict]:
@@ -3829,26 +3983,30 @@ def seccion_por_facturar(usuario: str, gastos: list[dict]) -> None:
 
 
 def cambiar_categoria_gasto(x: dict, nueva: str, usuario: str) -> str:
-    """Cambia la categoría en Central y, si el gasto se copió a Gastos 2026 (efectivo), también ahí.
-    Antes de tocar Gastos 2026 comprueba que ese renglón sea el mismo gasto (mismo monto)."""
+    """Cambia la categoría en Central y, si el gasto se copió a la caja chica (Gastos AÑO), también ahí.
+    Antes de tocar la caja comprueba que ese renglón sea el mismo gasto (mismo monto)."""
     anterior = x.get("Categoría") or "sin categoría"
     cuando = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
     aviso = "Categoría cambiada en la app."
-    m = re.search(r"Copiado a Gastos 2026 \((.+?), fila (\d+)\)", str(x.get("Notas", "")))
-    if m:
-        pestana, n = m.group(1), int(m.group(2))
+    caja = None
+    try:
+        caja = _copiado_en_caja(x)
+    except Exception as e:
+        aviso += f" ⚠️ No se encontró el archivo de caja ({e}): cámbiala ahí a mano."
+    if caja:
+        gid, archivo, pestana, n = caja
         try:
             gg = google()
-            real = next((p for p in gg.pestanas(GASTOS_SHEET_ID) if p.strip().upper() == pestana.strip().upper()), None)
-            fila = (gg.valores(GASTOS_SHEET_ID, f"'{real}'!A{n}:E{n}") or [[]])[0] if real else []
+            real = next((p for p in gg.pestanas(gid) if p.strip().upper() == pestana.strip().upper()), None)
+            fila = (gg.valores(gid, f"'{real}'!A{n}:E{n}") or [[]])[0] if real else []
             if real and len(fila) >= 5 and abs(g.numero(fila[4]) - g.numero(x.get("Monto"))) <= 1:
-                gg.escribir_fila(GASTOS_SHEET_ID, f"'{real}'!C{n}:C{n}", [nueva])
-                aviso += f" También en Gastos 2026 ({pestana}, fila {n})."
+                gg.escribir_fila(gid, f"'{real}'!C{n}:C{n}", [nueva])
+                aviso += f" También en {archivo} ({pestana}, fila {n})."
             else:
-                aviso += (f" ⚠️ En Gastos 2026 ({pestana}, fila {n}) el renglón ya no coincide con este gasto: "
+                aviso += (f" ⚠️ En {archivo} ({pestana}, fila {n}) el renglón ya no coincide con este gasto: "
                           "cámbiala ahí a mano.")
         except Exception as e:
-            aviso += f" ⚠️ No se pudo cambiar en Gastos 2026 ({type(e).__name__}): cámbiala ahí a mano."
+            aviso += f" ⚠️ No se pudo cambiar en {archivo} ({type(e).__name__}): cámbiala ahí a mano."
     nota = str(x.get("Notas", ""))
     nota = (nota + " · " if nota else "") + f"Categoría: {anterior} → {nueva} ({usuario.split('@')[0]}, {cuando})"
     google().actualizar(SHEET_ID, "Gastos", x["_fila"], {"Categoría": nueva, "Notas": nota})
@@ -3887,26 +4045,30 @@ def puede_corregir_monto(usuario: str) -> bool:
 
 
 def corregir_monto_gasto(x: dict, nuevo: float, motivo: str, usuario: str) -> str:
-    """Cambia el monto en Central y, si el gasto se copió a Gastos 2026 (efectivo), también ahí
+    """Cambia el monto en Central y, si el gasto se copió a la caja chica (Gastos AÑO), también ahí
     (solo si ese renglón todavía tiene el monto anterior, para no pisar otro gasto)."""
     anterior = g.numero(x.get("Monto"))
     cuando = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
     aviso = f"Monto corregido: {pesos(anterior)} → {pesos(nuevo)}."
-    m = re.search(r"Copiado a Gastos 2026 \((.+?), fila (\d+)\)", str(x.get("Notas", "")))
-    if m:
-        pestana, n = m.group(1), int(m.group(2))
+    caja = None
+    try:
+        caja = _copiado_en_caja(x)
+    except Exception as e:
+        aviso += f" ⚠️ No se encontró el archivo de caja ({e}): corrígelo ahí a mano."
+    if caja:
+        gid, archivo, pestana, n = caja
         try:
             gg = google()
-            real = next((p for p in gg.pestanas(GASTOS_SHEET_ID) if p.strip().upper() == pestana.strip().upper()), None)
-            fila = (gg.valores(GASTOS_SHEET_ID, f"'{real}'!A{n}:E{n}") or [[]])[0] if real else []
+            real = next((p for p in gg.pestanas(gid) if p.strip().upper() == pestana.strip().upper()), None)
+            fila = (gg.valores(gid, f"'{real}'!A{n}:E{n}") or [[]])[0] if real else []
             if real and len(fila) >= 5 and abs(g.numero(fila[4]) - anterior) <= 0.5:
-                gg.escribir_fila(GASTOS_SHEET_ID, f"'{real}'!E{n}:E{n}", [round(nuevo, 2)])
-                aviso += f" También en Gastos 2026 ({pestana}, fila {n})."
+                gg.escribir_fila(gid, f"'{real}'!E{n}:E{n}", [round(nuevo, 2)])
+                aviso += f" También en {archivo} ({pestana}, fila {n})."
             else:
-                aviso += (f" ⚠️ En Gastos 2026 ({pestana}, fila {n}) el renglón ya no coincide con este gasto: "
+                aviso += (f" ⚠️ En {archivo} ({pestana}, fila {n}) el renglón ya no coincide con este gasto: "
                           "corrígelo ahí a mano.")
         except Exception as e:
-            aviso += f" ⚠️ No se pudo corregir en Gastos 2026 ({type(e).__name__}): corrígelo ahí a mano."
+            aviso += f" ⚠️ No se pudo corregir en {archivo} ({type(e).__name__}): corrígelo ahí a mano."
     nota = str(x.get("Notas", ""))
     nota = (nota + " · " if nota else "") + (f"Monto: {pesos(anterior)} → {pesos(nuevo)} "
                                              f"({usuario.split('@')[0]}, {cuando}): {motivo}")
@@ -4340,7 +4502,7 @@ def vista_asistencia(usuario: str) -> None:
             st.caption("Sin checadas esta semana.")
 
     if es_duena(usuario):
-        with st.expander("💼 Pasar los días a Nomina 2026"):
+        with st.expander("💼 Pasar los días a la nómina"):
             st.caption(_fechas_visible(
                 "Pone el sueldo del día (el que les has pagado las últimas semanas) en cada día que vino o tuvo "
                 "vacaciones; incapacidad con el monto que pusiste; falta, permiso, descanso y lo que está por "
@@ -4348,28 +4510,30 @@ def vista_asistencia(usuario: str) -> None:
                 "Solo escribe días ya pasados (y hoy si ya checó salida). Primero te enseña qué va a cambiar."))
             clave = f"plan_nom_{vie.isoformat()}"
             if st.button("Revisar qué se va a escribir"):
-                with st.spinner("Leyendo Nomina 2026…"):
+                with st.spinner("Leyendo la nómina…"):
                     gg = google()
-                    plan, pestana = None, ""
-                    for pest in asistencia.pestanas_para(vie):
+                    plan, pestana, nid = None, "", ""
+                    for anio_p, pest in asistencia.pestanas_con_anio(vie):
+                        if not archivos.hay("nomina", anio_p):
+                            continue
                         try:
-                            filas = gg.valores(NOMINA_SHEET_ID, f"'{pest}'!A1:EZ80")
+                            filas = gg.valores(nomina_id(anio_p), f"'{pest}'!A1:EZ80")
                         except Exception:
                             continue
-                        mes_ant = asistencia.MESES_NOMINA[(asistencia.MESES_NOMINA.index(pest) - 1) % 12]
+                        anio_a, mes_ant = asistencia.mes_anterior(anio_p, pest)   # enero: diciembre del año pasado
                         try:
-                            filas_ant = gg.valores(NOMINA_SHEET_ID, f"'{mes_ant}'!A1:EZ80")
+                            filas_ant = gg.valores(nomina_id(anio_a), f"'{mes_ant}'!A1:EZ80")
                         except Exception:
                             filas_ant = None
                         plan = asistencia.plan_nomina(filas, vie, regs, personas, h, filas_ant)
-                        pestana = pest
+                        pestana, nid = f"{pest} ({archivos.nombre('nomina', anio_p)})", nomina_id(anio_p)
                         if not plan["error"]:
                             break
-                    st.session_state[clave] = (plan, pestana)
-            plan, pestana = st.session_state.get(clave, (None, ""))
+                    st.session_state[clave] = (plan, pestana, nid)
+            plan, pestana, nid = (tuple(st.session_state.get(clave) or (None, "")) + ("", ""))[:3]
             if plan:
                 if plan["error"]:
-                    st.error(_fechas_visible(plan["error"] + " Revisa que la semana ya esté armada en Nomina 2026."))
+                    st.error(_fechas_visible(plan["error"] + " Revisa que la semana ya esté armada en la nómina del mes."))
                 else:
                     st.markdown(_fechas_visible(f"Pestaña **{pestana}**"))
                     st.dataframe([{"Persona": r["persona"], "Sueldo del día": pesos(r["sueldo"]),
@@ -4379,7 +4543,7 @@ def vista_asistencia(usuario: str) -> None:
                         st.warning(_fechas_visible(md(a)))
                     cambios = plan["celdas"]
                     if not cambios:
-                        st.success(_fechas_visible("No hay nada que cambiar: Nomina 2026 ya coincide."))
+                        st.success(_fechas_visible("No hay nada que cambiar: la nómina ya coincide."))
                     else:
                         st.dataframe(_fechas_visible([{
                             "Persona": c["persona"], "Día": f"{DIAS[c['dia'].weekday()]} {c['dia']:%d/%m}",
@@ -4389,9 +4553,10 @@ def vista_asistencia(usuario: str) -> None:
                         if any(c["actual"] for c in cambios):
                             st.warning(_fechas_visible("Ojo: algunas celdas ya tenían algo y se van a reemplazar "
                                                        "(columna 'Ahora')."))
-                        if st.button(f"✍️ Escribir {len(cambios)} celdas en Nomina 2026", type="primary"):
-                            google().escribir_celdas(NOMINA_SHEET_ID, [
-                                (f"'{pestana}'!{g._letra(c['col'])}{c['fila'] + 1}", c["valor"]) for c in cambios])
+                        if st.button(f"✍️ Escribir {len(cambios)} celdas en la nómina", type="primary"):
+                            hoja = pestana.split(" (")[0]
+                            google().escribir_celdas(nid, [
+                                (f"'{hoja}'!{g._letra(c['col'])}{c['fila'] + 1}", c["valor"]) for c in cambios])
                             st.session_state.pop(clave, None)
                             st.success(_fechas_visible(f"Listo: {len(cambios)} celdas escritas en {pestana}."))
 

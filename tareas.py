@@ -3,7 +3,7 @@ Tareas automáticas (las corre GitHub Actions, sin que nadie abra la app):
 
     python tareas.py retrasos   -> cada 15 min: avisa si una coordinadora no ha marcado llegada
     python tareas.py reporte    -> lunes 8:00: llena la pestaña "Reporte semanal"
-    python tareas.py nomina     -> copia "Nomina 2026" a la pestaña Nómina de Central (también cada hora)
+    python tareas.py nomina     -> copia "Nomina AÑO" a la pestaña Nómina de Central (también cada hora)
     python tareas.py conciliar  -> confirma pagos por transferencia contra los depósitos de BanBajío
                                    (también corre en cada vuelta de "retrasos")
     python tareas.py almacen    -> manda a almacén los servicios de hoy y mañana y trae sus compras a Gastos
@@ -21,13 +21,14 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import almacen
+import archivos
 import conciliacion
 import google_api as g
 import negocio
 import nomina
 
 TZ = ZoneInfo("America/Mexico_City")
-NOMINA_ID = "1X-i5kpwc4cMOdHrLRLlCyL3Zq3EDeAAQRcE7XOu8LhM"   # archivo "Nomina 2026"
+# Archivos de cada año (FIN, Gastos, Nómina): archivos.py
 
 
 def config() -> dict:
@@ -60,6 +61,7 @@ def sincronizar_almacen(c: dict, gg, sheet: str, cal: str, ahora: datetime) -> N
 
 def main(modo: str) -> None:
     c = config()
+    archivos.configurar(c.get)
     gg = g.Google(g.credenciales(c.get("google_token")))
     sheet, cal = c["SHEET_ID"], c["CALENDAR_ID"]
     ahora = datetime.now(TZ)
@@ -104,7 +106,7 @@ def main(modo: str) -> None:
             print("Aviso de transferencias falló:", type(e).__name__)
         if ahora.minute < 15:                        # una vez por hora
             try:
-                print("Renglones de nómina:", nomina.actualizar(gg, c.get("NOMINA_SHEET_ID", NOMINA_ID), sheet))
+                print("Renglones de nómina:", nomina.actualizar(gg, nomina.archivos_recientes(archivos, ahora.date()), sheet))
             except Exception as e:
                 print("Nómina falló:", type(e).__name__)
             sincronizar_almacen(c, gg, sheet, cal, ahora)
@@ -113,7 +115,7 @@ def main(modo: str) -> None:
         sincronizar_almacen(c, gg, sheet, cal, ahora)
 
     elif modo == "nomina":
-        print("Renglones de nómina:", nomina.actualizar(gg, c.get("NOMINA_SHEET_ID", NOMINA_ID), sheet))
+        print("Renglones de nómina:", nomina.actualizar(gg, nomina.archivos_recientes(archivos, ahora.date()), sheet))
 
     elif modo == "conciliar":
         hoy = ahora.date()
@@ -123,7 +125,12 @@ def main(modo: str) -> None:
     elif modo == "reporte":
         lunes = ahora.date() - timedelta(days=ahora.weekday() + 7)
         servicios = negocio.servicios_entre(gg, cal, lunes, lunes + timedelta(days=7))
-        hist = negocio.historial_fin(gg, c.get("FIN_SHEET_ID") or negocio.FIN_ID_DEFAULT)
+        hist = []
+        for a in archivos.anios("fin", 2026, ahora.year):
+            try:
+                hist += negocio.historial_fin(gg, archivos.id_de("fin", a))
+            except Exception as e:
+                print("FIN", a, "falló:", type(e).__name__)
         hist += negocio.historial_calendario(gg, cal, ahora.date() - timedelta(days=760), ahora.date() + timedelta(days=1))
         prox = negocio.historial_calendario(gg, cal, ahora.date() + timedelta(days=1), ahora.date() + timedelta(days=370))
         recon = negocio.clientes_a_recontactar(hist, {x["tel"] for x in prox if x["tel"]}, gg.leer_tabla(sheet, "Cierres"),

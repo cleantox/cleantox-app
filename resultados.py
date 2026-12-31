@@ -1,4 +1,4 @@
-"""Estado de resultados de CleanTox, mes por mes, a partir de FIN2026 (versión corregida, dic-2026).
+"""Estado de resultados de CleanTox, mes por mes, a partir de FIN del año (FIN2026, FIN2027…; versión corregida, dic-2026).
 
 - Ventas = columna "Total Ingreso" de +MES (fila 2), menos devoluciones a clientes (gastos cuyo concepto dice
   "reembolso" o "devolución").
@@ -12,7 +12,7 @@
 - Impuestos SAT: lo pagado en el mes − el IVA cobrado por banco del mes anterior (que es lo que se paga ese mes).
   Lo que queda es ISR, retenciones y recargos (si sale negativo, fue IVA a tu favor por tus facturas).
 - Facturas Kibrit no son gasto (el dinero regresa en efectivo); su comisión sí (Oficina).
-- El mes en curso (−MES vacía) es preliminar: gastos de Gastos 2026 + nómina semanal + cargos del banco.
+- El mes en curso (−MES vacía) es preliminar: gastos de Gastos del año + nómina semanal + cargos del banco.
 """
 from __future__ import annotations
 
